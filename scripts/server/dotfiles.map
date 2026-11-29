@@ -72,6 +72,7 @@ copy     dotfiles  scripts/server/send-alert                    /usr/local/bin/s
 copy     dotfiles  scripts/server/msmtp-alert-queue              /usr/local/bin/msmtp
 
 # --- NUT config: daemon-read at startup, needs coordinated restart ---
+copy     dotfiles  server-configs/ssh/10-no-password.conf       /etc/ssh/sshd_config.d/10-no-password.conf
 copy     dotfiles  server-configs/nut/nut.conf                 /etc/nut/nut.conf
 copy     dotfiles  server-configs/nut/ups.conf                 /etc/nut/ups.conf
 copy     dotfiles  server-configs/nut/upsd.conf                 /etc/nut/upsd.conf
