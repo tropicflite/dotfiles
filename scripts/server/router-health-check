@@ -1,0 +1,159 @@
+#!/bin/bash
+# Router-side health alerts (dark cockpit: silent while healthy).
+# Cron: */5 * * * * /home/matt/bin/router-health-check >> /var/log/router-health.log 2>&1
+#
+# Reads the health object that router-stats.sh (dotfiles scripts/router/,
+# deployed to /jffs/scripts/ on the router) adds to ~/router-stats/
+# router-stats.json, fetched every minute by router-stats-fetch.sh. No SSH of
+# its own. Added 2026-11-29: Skynet's stats DB had been failing for 26 days
+# and the Entware USB (journal-less ext4) carried bitmap corruption from the
+# 2026-11-03 kernel panic — both unnoticed until a manual audit.
+#
+# Alerts on state TRANSITIONS only (one alert when a check goes bad, one when
+# it recovers), so a persistent fault costs one email, not one per run —
+# Migadu caps outbound at 20/day. Flappy checks need STRIKES consecutive bad
+# runs (Skynet's 6-hourly "rules refresh" and firewall restarts briefly
+# remove its rules). Email + ntfy via send-mail with BYPASS_DIGEST=1: these
+# are rare and always actionable, so they shouldn't be buried in a digest.
+#
+# Checks:
+#   stale        JSON older than 30 min (fetch failing: router down or SSH broken)
+#   skynet       inbound DROP rule missing, or 0 banned IPs        (2 strikes)
+#   feeds        last successful feed update > 48h ago
+#   skynet_err   a NEW "Skynet: [✘]" syslog line (event; text-deduped)
+#   usb          Entware USB not mounted, or not rw                (2 strikes)
+#   ext4         superblock state contains "error" or FS Error count > 0
+#   drift        router's deployed router-stats.sh != repo copy
+#
+# ext4 fix procedure (no reboot, no outage) is in memory
+# project_inbound_hardening_skynet_20261129 and repeated in the alert body.
+
+set -u
+# JSON / STATE_DIR / DRY_RUN overridable for fault-injection testing.
+JSON="${JSON:-/home/matt/router-stats/router-stats.json}"
+REPO_SCRIPT="/home/matt/dotfiles/scripts/router/router-stats.sh"
+STATE_DIR="${STATE_DIR:-/home/matt/.local/share/router-health}"
+STRIKES=2
+mkdir -p "$STATE_DIR"
+
+log() { echo "[$(date -Iseconds)] $*"; }
+
+alert() {
+    local subject="$1" body="$2" prio="${3:-high}"
+    if [[ -n "${DRY_RUN:-}" ]]; then log "DRY_RUN alert: $subject"; return 0; fi
+    printf "Subject: %s\nTo: alerts@wayoffcourse.ca\nFrom: matt@wayoffcourse.ca\n\n%s\n" "$subject" "$body" |
+        NTFY_PRIORITY="$prio" NTFY_TAGS="router" NTFY_BODY="$body" BYPASS_DIGEST=1 \
+        /usr/local/bin/send-mail
+}
+
+# check <name> <bad:0|1> <strikes_needed> <subject> <body>
+# State file: "<consecutive_bad> <alerted:0|1>"
+check() {
+    local name="$1" bad="$2" need="$3" subject="$4" body="$5"
+    local f="$STATE_DIR/$name" n=0 alerted=0
+    [[ -f "$f" ]] && read -r n alerted < "$f"
+    if [[ "$bad" == 1 ]]; then
+        n=$((n + 1))
+        if (( n >= need && alerted == 0 )); then
+            alert "[router] $subject" "$body" && alerted=1
+            printf '%s' "$subject" > "$f.subject"
+            log "ALERT $name: $subject"
+        fi
+    else
+        if (( alerted == 1 )); then
+            # Recover under the subject actually sent (one check name can
+            # carry different subjects, e.g. drift vs missing health block).
+            [[ -f "$f.subject" ]] && subject=$(cat "$f.subject")
+            alert "[router] Recovered: $subject" "Check '$name' is healthy again." default
+            log "RECOVERED $name"
+        fi
+        n=0; alerted=0
+    fi
+    echo "$n $alerted" > "$f"
+}
+
+now=$(date +%s)
+
+if [[ ! -s "$JSON" ]]; then
+    age=999999
+else
+    age=$(( now - $(stat -c %Y "$JSON") ))
+fi
+check stale "$([[ $age -gt 1800 ]] && echo 1 || echo 0)" 1 \
+    "Router stats stale" \
+    "router-stats.json is ${age}s old. router-stats-fetch.sh (every 1 min, ssh router) is failing: router down, or its SSH (admin@192.168.50.1:2222) is broken. Router health checks are blind until this recovers."
+# Don't evaluate health from stale data — the stale alert covers it.
+(( age > 1800 )) && exit 0
+
+h() { jq -r ".health.$1 // empty" "$JSON"; }
+if [[ -z "$(h uptime_s)" ]]; then
+    log "no health object in JSON (old router-stats.sh deployed?)"
+    check drift 1 1 "router-stats.sh has no health block" \
+        "The JSON from the router has no .health object, so router health monitoring is not running. Redeploy: cat $REPO_SCRIPT | ssh router 'cat > /jffs/scripts/router-stats.sh'"
+    exit 0
+fi
+
+drop_rule=$(h skynet_drop_rule); banned=$(jq -r '.skynet.banned_ips // 0' "$JSON")
+check skynet "$([[ "$drop_rule" -lt 1 || "$banned" -eq 0 ]] && echo 1 || echo 0)" "$STRIKES" \
+    "Skynet is not blocking" \
+    "Skynet inbound DROP rule count=${drop_rule}, banned IPs=${banned}. Unsolicited inbound traffic is now only stopped by the stock firewall. On the router: sh /jffs/scripts/firewall restart  (then check iptables -t raw -S PREROUTING | grep Skynet)."
+
+feed_epoch=$(h skynet_feed_epoch); feed_age_h=$(( (now - ${feed_epoch:-0}) / 3600 ))
+check feeds "$([[ "${feed_epoch:-0}" -eq 0 || $feed_age_h -gt 48 ]] && echo 1 || echo 0)" 1 \
+    "Skynet blocklists stale" \
+    "Last successful Skynet feed update was ${feed_age_h}h ago (daily cron at 06:25). Check /tmp/mnt/entware/skynet/events.log and 'cru l | grep Skynet' on the router."
+
+# skynet_err: event, not state. State file holds the last error LINE seen
+# (with timestamp); .alerted holds one "<epoch> <message without timestamp>"
+# per message alerted. A new line alerts only if ITS message hasn't alerted
+# in the last 24h (per-message, so two recurring errors alternating — as on
+# 2026-11-29 — can't ping-pong past a single "last message" memory). A failure
+# repeating every 30-min collect (2026-11-29's "Failed To Initialize Firewall
+# History") would otherwise alert on every new timestamp. First run records a
+# baseline only, so historical lines don't fire.
+last_err=$(h skynet_last_error); ef="$STATE_DIR/skynet_last_error"
+msg="${last_err:16}"   # strip "Mon DD HH:MM:SS "
+prev_alert_t=0
+[[ -f "$ef.alerted" ]] && prev_alert_t=$(awk -v m="$msg" '{t=$1; sub(/^[0-9]+ /,""); if ($0==m) last=t} END {print last+0}' "$ef.alerted")
+if [[ ! -f "$ef" ]]; then
+    printf '%s' "$last_err" > "$ef"
+elif [[ -n "$last_err" && "$last_err" != "$(cat "$ef")" ]]; then
+    # A genuinely new occurrence. Always record it (so a line that's already
+    # been seen can never fire later), alert only if not a recent repeat.
+    printf '%s' "$last_err" > "$ef"
+    if (( now - prev_alert_t > 86400 )); then
+        # Keep the per-message table small: drop entries older than 24h.
+        { [[ -f "$ef.alerted" ]] && awk -v n="$now" '$1 > n-86400' "$ef.alerted"; printf '%s %s\n' "$now" "$msg"; } > "$ef.alerted.tmp" && mv "$ef.alerted.tmp" "$ef.alerted"
+        alert "[router] Skynet error" "New Skynet error in router syslog:
+${last_err}
+
+Known cause on 2026-11-29: corrupt history.db (fix: move /tmp/mnt/entware/skynet/history.db aside; Skynet rebuilds it). Also check router USB health." default
+        log "ALERT skynet_err: $last_err"
+    else
+        log "skynet_err repeat suppressed (alerted <24h ago): $last_err"
+    fi
+fi
+
+mounted=$(h usb_mounted); rw=$(h usb_rw)
+check usb "$([[ "$mounted" != 1 || "$rw" != 1 ]] && echo 1 || echo 0)" "$STRIKES" \
+    "Entware USB not mounted read-write" \
+    "Router USB /tmp/mnt/entware: mounted=${mounted} rw=${rw}. Skynet (lists, stats), Entware (vnstat) and swap live on it; Skynet's in-RAM blocking keeps working, but list updates and stats fail. Check 'mount | grep sda' and dmesg on the router."
+
+fs_state=$(h fs_state); fs_errs=$(h fs_error_count)
+check ext4 "$([[ "$fs_state" == *error* || "${fs_errs:-0}" -gt 0 ]] && echo 1 || echo 0)" 1 \
+    "Router USB filesystem has errors" \
+    "ext4 superblock on the router's Entware USB: state='${fs_state}', FS error count=${fs_errs}. The fs has no journal, so router crashes can corrupt it. Fix live (no reboot, no internet outage), on the router:
+  /opt/etc/init.d/rc.unslung stop; kill \$(pidof vnstatd)
+  swapoff /tmp/mnt/entware/myswap.swp
+  umount /tmp/mnt/entware
+  e2fsck -fy /dev/sda1
+  mount -t ext4 -o rw,nodev,relatime /dev/sda1 /tmp/mnt/entware
+  swapon /tmp/mnt/entware/myswap.swp; /opt/etc/init.d/rc.unslung start
+If umount fails, lsof | grep /tmp/mnt/entware shows what's holding it."
+
+deployed_md5=$(h script_md5); repo_md5=$(md5sum "$REPO_SCRIPT" | cut -d' ' -f1)
+check drift "$([[ "$deployed_md5" != "$repo_md5" ]] && echo 1 || echo 0)" "$STRIKES" \
+    "router-stats.sh drifted from dotfiles" \
+    "Router's /jffs/scripts/router-stats.sh md5=${deployed_md5}, repo md5=${repo_md5}. Redeploy: cat $REPO_SCRIPT | ssh router 'cat > /jffs/scripts/router-stats.sh'  (or commit the router-side edit back to dotfiles)."
+
+exit 0

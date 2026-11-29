@@ -72,6 +72,7 @@ scripts/fleet/      # runs on all machines (dotfiles-setup, scripts-link, dotcle
 scripts/laptop/
 scripts/mini/
 scripts/desktop/
+scripts/router/     # router (Merlin) scripts — deployed by hand to /jffs/scripts/, not symlinked
 scripts/server/     # server-only: monitoring/alerting scripts, systemd units + dotfiles.map,
                     # docker-CLAUDE.md, immich backup, reference copies of some compose files
 scripts/phone/      # Termux baseline (shared by all Termux devices)
