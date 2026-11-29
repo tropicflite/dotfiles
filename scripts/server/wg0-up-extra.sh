@@ -311,6 +311,42 @@ iptables -D FORWARD -i wg0 -o br-qbittorrent -d 172.27.0.2 -p udp --dport 6881 -
 iptables -I FORWARD -i wg0 -o br-qbittorrent -d 172.27.0.2 -p tcp --dport 6881 -j ACCEPT
 iptables -I FORWARD -i wg0 -o br-qbittorrent -d 172.27.0.2 -p udp --dport 6881 -j ACCEPT
 
+# Inbound default-deny on wg0 (added 2026-11-29). Unsolicited internet traffic
+# on the ProtonVPN path is normally dropped by Proton's own NAT, which forwards
+# only the NAT-PMP port (-> 6881 above). This removes the reliance on that:
+# if Proton ever forwarded more, host listeners bound 0.0.0.0 (sshd 28901,
+# 9797, ...) and Docker-published ports (DOCKER chain ACCEPTs any input iface)
+# would otherwise be reachable from the internet. Skynet on the router never
+# sees this path — it's inside the tunnel.
+# Before adding, conntrack showed the ONLY wg0-originated flows were tcp/udp
+# 6881. Everything else (exit node, unbound DoT, msmtp, apt, NAT-PMP replies,
+# health pings) is initiated from our side and comes back ESTABLISHED.
+#   INPUT: allow ESTABLISHED,RELATED (incl. ICMP errors/PMTU), drop the rest.
+#     ts-input's own udp/41641 ACCEPT may sit ahead of this after tailscaled
+#     reasserts position 1 — acceptable, that's Tailscale's authenticated WG.
+#   FORWARD: chain WG0_IN_GUARD — NEW from wg0 may only reach qBittorrent
+#     172.27.0.2:6881 (post-DNAT address). Jumped from FORWARD position 1
+#     because the stateless "-i wg0 -o br-pihole/tailscale0 -j ACCEPT" rules
+#     above sit ahead of DOCKER-USER: a forwarded :53 would DNAT to Pi-hole's
+#     published port and be accepted there. Second jump from DOCKER-USER
+#     survives dockerd re-inserting its jumps at the top of FORWARD (same
+#     belt-and-suspenders reason as the kill switches above). tailscaled
+#     re-taking position 1 is harmless: ts-forward only ACCEPTs
+#     tailscale0-in or tailscale0-out, never wg0 -> host/bridge.
+iptables -D INPUT -i wg0 -j DROP 2>/dev/null || true
+iptables -D INPUT -i wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+iptables -I INPUT 1 -i wg0 -j DROP
+iptables -I INPUT 1 -i wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -N WG0_IN_GUARD 2>/dev/null || true
+iptables -F WG0_IN_GUARD
+iptables -A WG0_IN_GUARD -d 172.27.0.2 -p tcp --dport 6881 -j RETURN
+iptables -A WG0_IN_GUARD -d 172.27.0.2 -p udp --dport 6881 -j RETURN
+iptables -A WG0_IN_GUARD -j DROP
+iptables -D FORWARD -i wg0 -m conntrack --ctstate NEW -j WG0_IN_GUARD 2>/dev/null || true
+iptables -I FORWARD 1 -i wg0 -m conntrack --ctstate NEW -j WG0_IN_GUARD
+iptables -D DOCKER-USER -i wg0 -m conntrack --ctstate NEW -j WG0_IN_GUARD 2>/dev/null || true
+iptables -I DOCKER-USER 1 -i wg0 -m conntrack --ctstate NEW -j WG0_IN_GUARD
+
 # Fix UDP GRO forwarding for Tailscale exit node performance
 ethtool -K enp1s0 rx-udp-gro-forwarding on rx-gro-list off 2>/dev/null || true
 
