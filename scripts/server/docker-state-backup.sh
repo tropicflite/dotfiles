@@ -84,6 +84,9 @@ sync_path "$DOCKER/pihole/pihole" pihole \
     --exclude='etc-pihole/gravity_old.db' \
     --exclude='etc-pihole/gravity_backups/'
 
+log "beszel hub (PocketBase DB + hub SSH keypair; agent state is disposable)..."
+sync_path "$DOCKER/beszel/beszel_data" beszel
+
 log "scrutiny..."
 sync_path "$DOCKER/scrutiny/config" scrutiny
 

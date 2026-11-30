@@ -92,6 +92,8 @@ add_check no_table201_leftover  "no leftover table-201 detour (2026-08-20, rever
 add_check dns_bypass_return     "Tailscale DNS RETURN-bypass rules present"
 add_check dns_no_hairpin        "no DNAT/hairpin DNS rules (regressed once already)"
 add_check dns_functional        "DNS actually resolves via server's Tailscale IP"
+add_check dns_dockerproxy_path  "DNS resolves via 127.0.0.1 -> docker-proxy (the 172.25.0.1 path exit-node/Tailscale clients use)"
+add_check pihole_ratelimit_raised "Pi-hole rate limit raised (>=20000/60s; 172.25.0.1 aggregates all Tailscale DNS)"
 add_check ipv6_reject_forward   "IPv6 exit-node REJECT (FORWARD)"
 add_check ipv6_reject_tsforward "IPv6 exit-node REJECT (inside ts-forward)"
 add_check natpmp_outbound_block "Direct-WireGuard-outbound block (Android exit-node bug)"
@@ -300,6 +302,24 @@ check_dns_functional() {
     grep -qE '^[0-9]' <<<"$out"
 }
 
+# Added 2026-11-30: dns_functional digs the TS IP from the host, which is
+# DNAT'd in OUTPUT and reaches Pi-hole with a non-172.25.0.1 source -- so it
+# PASSED while Pi-hole was rate-limiting 172.25.0.1 and REFUSING every
+# Tailscale/exit-node query. 127.0.0.1 goes through docker-proxy, i.e. the
+# same 172.25.0.1 identity the server's tailscaled uses when resolving for
+# exit-node clients. Any non-NOERROR/NXDOMAIN status (REFUSED, SERVFAIL,
+# timeout) fails.
+check_dns_dockerproxy_path() {
+    command -v dig >/dev/null 2>&1 || return 0
+    local out; out=$(dig +time=3 +tries=1 @127.0.0.1 example.com 2>/dev/null)
+    grep -qE 'status: (NOERROR|NXDOMAIN)' <<<"$out"
+}
+
+check_pihole_ratelimit_raised() {
+    local n; n=$(docker exec pihole pihole-FTL --config dns.rateLimit.count 2>/dev/null | tr -dc '0-9')
+    [[ -n "$n" ]] && (( n == 0 || n >= 20000 ))
+}
+
 check_ipv6_reject_forward() {
     ip6tables -C FORWARD -i tailscale0 ! -o tailscale0 -j REJECT 2>/dev/null
 }
@@ -439,6 +459,8 @@ detail_for() {
         no_table201_leftover)  echo "The reverted 2026-08-20 ISP-direct detour (table 201) is back -- Pi-hole's own upstream DNS would bypass ProtonVPN again, contradicting Matt's 2026-08-21 explicit privacy-over-reliability call." ;;
         dns_bypass_return)     echo "The nat PREROUTING RETURN rules for Tailscale-client DNS (port 53 -> server's own Tailscale IP) are missing -- Tailscale clients' DNS queries won't reach Pi-hole via local delivery." ;;
         dns_no_hairpin)        echo "A DNAT-to-Pi-hole or hairpin-MASQUERADE DNS rule is present again. This exact approach was tried 2026-08-20, looked correct, and was found broken again 2026-08-21 (conntrack never correlated Pi-hole's reply back to the original connection, root cause never isolated). Do not re-add it -- bypass via RETURN, not DNAT+hairpin. See the History comment in wg0-up-extra.sh." ;;
+        dns_dockerproxy_path)  echo "dig @127.0.0.1 example.com did not get NOERROR/NXDOMAIN -- the docker-proxy path (seen by Pi-hole as 172.25.0.1: every Tailscale client, exit-node client and the server itself) is failing. Most likely Pi-hole rate-limiting 172.25.0.1: docker exec pihole grep rate-limiting /var/log/pihole/FTL.log (2026-11-30 incident)." ;;
+        pihole_ratelimit_raised) echo "Pi-hole dns.rateLimit.count is below 20000 (default 1000). 172.25.0.1 aggregates all Tailscale/exit-node/server DNS, so the default trips and REFUSES all of it. Pinned via FTLCONF_dns_rateLimit_count in ~/docker/pihole/docker-compose.yml -- check the env survived." ;;
         dns_functional)        echo "dig against the server's own Tailscale IP (${TS_IP}) got no answer within 3s -- the Tailscale-client DNS path is down end-to-end, regardless of what the iptables rules look like." ;;
         ipv6_reject_forward)   echo "Missing: ip6tables -I FORWARD 1 -i tailscale0 ! -o tailscale0 -j REJECT -- IPv6 exit-node forwarding isn't blocked (no IPv6 path through ProtonVPN wg0 exists, so this would misroute rather than cleanly reject)." ;;
         ipv6_reject_tsforward) echo "Missing: ip6tables -I ts-forward 1 -i tailscale0 ! -o tailscale0 -j REJECT -- same ts-forward-priority issue as the v4 exit-node kill switch above; a tailscale restart wipes this copy." ;;
