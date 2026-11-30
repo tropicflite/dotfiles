@@ -2,9 +2,9 @@
 
 ## Installing a New Program
 
-1. `sudo apt install <package>` on laptop
+1. `sudo apt install <package>` on mini (reference machine)
 2. `cd ~/dotfiles/packages && ./packages-push <package>` to add to master list and push
-3. Configure the program how you like on laptop
+3. Configure the program how you like on mini
 4. Copy the config file into the dotfiles repo (e.g. `cp ~/.config/ranger/rc.conf ~/dotfiles/.config/ranger/`)
 5. Replace the original with a symlink (e.g. `ln -sf ~/dotfiles/.config/ranger/rc.conf ~/.config/ranger/rc.conf`)
 6. `dotp` to commit and push
@@ -93,8 +93,8 @@ Then create a matching systemd unit in `/etc/systemd/system/` following the patt
 
 | Hostname | OS | Username | Notes |
 |----------|----|----------|-------|
-| laptop | MX Linux 25.1 | matt | Reference machine |
-| mini | MX Linux 25.1 | matt | No AVX, SysVinit, Bay Trail |
+| laptop | MX Linux 25.1 | matt | Being retired → Mom (Mint), 2026-11-30 |
+| mini | MX Linux 25.1 | matt | **Reference machine**; No AVX, SysVinit, Bay Trail |
 | desktop | Ubuntu 24.04 (WSL2) | simin* | Windows host handles Tailscale |
 | server | Debian 13 trixie | matt | Excluded from package sync |
 | phone | GrapheneOS (Termux) | — | Port 8022; prompt override, pkg aliases, batt script |
