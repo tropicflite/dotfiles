@@ -26,11 +26,12 @@ if [ -f "$COOLDOWN_FILE" ]; then
 fi
 
 ALERTS=""
+UNREADABLE=""
 
 # CPU temp
 CPU_TEMP=$(sensors | awk '/Package id 0/ {gsub(/[^0-9.]/,"",$4); print int($4)}')
 if [ -z "$CPU_TEMP" ]; then
-    ALERTS="${ALERTS}WARNING: CPU temp sensor unreadable\n"
+    UNREADABLE="${UNREADABLE}WARNING: CPU temp sensor unreadable\n"
 elif [ "$CPU_TEMP" -gt "$THRESHOLD_CPU" ]; then
     ALERTS="${ALERTS}CPU Package: ${CPU_TEMP}°C (threshold: ${THRESHOLD_CPU}°C)\n"
 fi
@@ -38,31 +39,38 @@ fi
 # NVMe temp
 NVME_TEMP=$(sensors | awk '/^Composite/ {gsub(/[^0-9.]/,"",$2); print int($2)}')
 if [ -z "$NVME_TEMP" ]; then
-    ALERTS="${ALERTS}WARNING: NVMe temp sensor unreadable\n"
+    UNREADABLE="${UNREADABLE}WARNING: NVMe temp sensor unreadable\n"
 elif [ "$NVME_TEMP" -gt "$THRESHOLD_NVME" ]; then
     ALERTS="${ALERTS}NVMe: ${NVME_TEMP}°C (threshold: ${THRESHOLD_NVME}°C)\n"
 fi
 
-# HDD temp (sda - USB backup drive)
-HDD_TEMP=$(sudo /usr/sbin/smartctl -A /dev/sda | awk '/Temperature_Celsius/ {print int($10)}')
-if [ -z "$HDD_TEMP" ]; then
-    ALERTS="${ALERTS}WARNING: sda temp sensor unreadable\n"
-elif [ "$HDD_TEMP" -gt "$THRESHOLD_HDD" ]; then
-    ALERTS="${ALERTS}HDD (sda - backup): ${HDD_TEMP}°C (threshold: ${THRESHOLD_HDD}°C)\n"
-fi
+# HDD temps. By-id, not /dev/sdX: the USB data drive re-enumerated sdb -> sdc
+# on 2026-11-30 after a USB bus dropout and a hardcoded /dev/sdb alerted
+# "unreadable" every 35 min. (The internal SATA disk is the backup drive.)
+SATA_BACKUP=/dev/disk/by-id/ata-WDC_WD3200LPVX-08V0TT5_WD-WX11AA4LA5XU
+USB_DATA=/dev/disk/by-id/ata-WDC_WD20JDRW-11C7VS0_WD-WX52A16EFV1C
+check_hdd() {  # $1=device $2=label
+    local t
+    t=$(sudo /usr/sbin/smartctl -A "$(readlink -f "$1")" 2>/dev/null | awk '/Temperature_Celsius/ {print int($10)}')
+    if [ -z "$t" ]; then
+        UNREADABLE="${UNREADABLE}WARNING: $2 temp sensor unreadable (disk missing from the bus?)\n"
+    elif [ "$t" -gt "$THRESHOLD_HDD" ]; then
+        ALERTS="${ALERTS}HDD ($2): ${t}°C (threshold: ${THRESHOLD_HDD}°C)\n"
+    fi
+}
+check_hdd "$SATA_BACKUP" "internal SATA - /mnt/immich-backup"
+check_hdd "$USB_DATA"    "USB - /mnt/data"
 
-# HDD temp (sdb - Immich library drive)
-SDB_TEMP=$(sudo /usr/sbin/smartctl -A /dev/sdb | awk '/Temperature_Celsius/ {print int($10)}')
-if [ -z "$SDB_TEMP" ]; then
-    ALERTS="${ALERTS}WARNING: sdb temp sensor unreadable\n"
-elif [ "$SDB_TEMP" -gt "$THRESHOLD_HDD" ]; then
-    ALERTS="${ALERTS}HDD (sdb - Immich library): ${SDB_TEMP}°C (threshold: ${THRESHOLD_HDD}°C)\n"
-fi
-
-# Send alert if any thresholds exceeded
+# Send alert. Subject says which kind, so a dead sensor doesn't read as heat.
 if [ -n "$ALERTS" ]; then
-    echo -e "Subject: [${HOSTNAME}] Temperature Alert\n\nTemperature thresholds exceeded:\n\n${ALERTS}" | \
-        NTFY_PRIORITY=high NTFY_TAGS=thermometer NTFY_BODY="Temperature thresholds exceeded on ${HOSTNAME}:\n\n${ALERTS}" \
+    SUBJ="Temperature Alert"; INTRO="Temperature thresholds exceeded"
+elif [ -n "$UNREADABLE" ]; then
+    SUBJ="Temperature sensor unreadable"; INTRO="Temperatures OK where readable, but a sensor could not be read"
+fi
+if [ -n "$ALERTS$UNREADABLE" ]; then
+    BODY="${ALERTS}${UNREADABLE}"
+    echo -e "Subject: [${HOSTNAME}] ${SUBJ}\n\n${INTRO}:\n\n${BODY}" | \
+        NTFY_PRIORITY=high NTFY_TAGS=thermometer NTFY_BODY="${INTRO} on ${HOSTNAME}:\n\n${BODY}" \
         /usr/local/bin/send-mail
     date +%s > "$COOLDOWN_FILE"
 fi
