@@ -31,7 +31,7 @@ Host mom-aio
   User matt
 
 Host mom-pc
-  HostName 192.168.50.45
+  HostName 100.73.43.88
   User matt
 
 Host router

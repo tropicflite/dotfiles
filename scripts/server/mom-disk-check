@@ -17,7 +17,7 @@
 #
 # Dark cockpit: silent while healthy. Each problem alerts once, then reminds every REMIND_DAYS.
 
-HOSTS=(mom-aio)            # add mom-pc / mom-laptop once installed
+HOSTS=(mom-aio mom-pc)     # add mom-laptop once installed
 ATTRS=(5 187 197 198)
 UNREACHABLE_DAYS=14
 REMIND_DAYS=7
