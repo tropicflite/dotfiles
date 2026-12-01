@@ -25,6 +25,11 @@ Host burner
   User matt
   Port 8022
 
+# Deanna's machines (Mint, managed from the server; ~/mom-pc/CLAUDE.md). No agent forwarding to her machines.
+Host mom-aio
+  HostName 100.125.126.12
+  User matt
+
 Host router
   HostName 192.168.50.1
   User admin

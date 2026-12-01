@@ -1,0 +1,101 @@
+#!/bin/bash
+# Daily disk-health check of Deanna's Mint machines, run from the server over Tailscale SSH.
+# Source: ~/dotfiles/scripts/server/mom-disk-check
+# Cron: 45 12 * * * /home/matt/dotfiles/scripts/server/mom-disk-check >> /var/log/mom-disk-check.log 2>&1
+# Context: ~/mom-pc/CLAUDE.md. Hosts are `Host mom-*` entries in ~/dotfiles/ssh/config (user matt, key-only,
+# NOPASSWD sudo); smartmontools is installed by ~/dotfiles/scripts/mom/mom-setup.
+#
+# Why: mom-aio's WD10EZEX has a historical Reported_Uncorrect (187) of 41,119 with an empty error log and
+# 0 reallocated/pending, so it's watched rather than replaced. Any growth in the attributes that predict
+# failure means: back up and swap the drive before she loses anything (her files also sync to the server).
+#
+# Signal per host: SMART overall health, and raw values of 5 Reallocated, 187 Reported_Uncorrect,
+# 197 Current_Pending, 198 Offline_Uncorrectable compared with the last good reading (state file).
+# First successful reading of a host = baseline, no alert.
+# Her machines are often off (midday cron gives the best odds), so unreachable is normal; alert only if
+# a host hasn't been reached for UNREACHABLE_DAYS (that usually means Tailscale broke, not the disk).
+#
+# Dark cockpit: silent while healthy. Each problem alerts once, then reminds every REMIND_DAYS.
+
+HOSTS=(mom-aio)            # add mom-pc / mom-laptop once installed
+ATTRS=(5 187 197 198)
+UNREACHABLE_DAYS=14
+REMIND_DAYS=7
+STATE_DIR=/home/matt/.local/state/mom-disk-check
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+
+log() { echo "[$(date -Iseconds)] $*"; }
+mkdir -p "$STATE_DIR"
+now=$(date +%s)
+
+alert() {  # host key subject body
+    local host=$1 key=$2 subject=$3 body=$4 f="$STATE_DIR/$1.alerted-$2" last
+    if [ -f "$f" ]; then
+        last=$(cat "$f" 2>/dev/null || echo 0)
+        if [ $(( (now - last) / 86400 )) -lt "$REMIND_DAYS" ]; then
+            log "$host: $key, already alerted $(date -d "@$last" +%F), not repeating yet"; return
+        fi
+    fi
+    log "$host: $key, alerting"
+    printf 'Subject: %s\nTo: alerts@wayoffcourse.ca\nFrom: matt@wayoffcourse.ca\n\n%s\n' "$subject" "$body" | \
+        NTFY_PRIORITY=default NTFY_TAGS=floppy_disk NTFY_BODY="$body" BYPASS_DIGEST=1 /usr/local/bin/send-mail \
+        && echo "$now" > "$f" || log "WARNING: send-mail failed"
+}
+clear_alert() { rm -f "$STATE_DIR/$1.alerted-$2"; }
+
+for host in "${HOSTS[@]}"; do
+    seen_f="$STATE_DIR/$host.last-seen"; base_f="$STATE_DIR/$host.baseline"
+    # whole-disk devices that SMART can read (skip USB sticks, optical, zram)
+    out=$(ssh "${SSH_OPTS[@]}" "$host" 'for d in $(lsblk -dno NAME,TYPE,TRAN | awk "\$2==\"disk\" && \$3!=\"usb\" {print \$1}"); do
+            echo "### $d $(lsblk -dno MODEL,SERIAL /dev/$d)"; sudo -n smartctl -H -A /dev/$d; done' 2>&1)
+    if ! grep -q '^### ' <<<"$out"; then
+        last=$(cat "$seen_f" 2>/dev/null || echo "$now")
+        [ -f "$seen_f" ] || echo "$now" > "$seen_f"
+        days=$(( (now - last) / 86400 ))
+        log "$host: not reachable (${days}d since last reading): $(head -c 200 <<<"$out" | tr '\n' ' ')"
+        if [ "$days" -ge "$UNREACHABLE_DAYS" ]; then
+            alert "$host" unreachable "[Mom] $host not reachable for ${days} days" \
+"The server hasn't been able to reach $host over Tailscale for $days days (last reading $(date -d "@$last" '+%F %H:%M')).
+If she uses it, Tailscale on it is probably logged out or broken: try RustDesk, or ask her to restart it.
+Last error: $(head -c 300 <<<"$out")"
+        fi
+        continue
+    fi
+    echo "$now" > "$seen_f"; clear_alert "$host" unreachable
+
+    # parse: "dev attr=value ..." per disk
+    current=$(awk -v want=" ${ATTRS[*]} " '
+        /^### /{dev=$2; next}
+        /self-assessment test result/{health[dev]=$NF}
+        $1 ~ /^[0-9]+$/ && index(want, " " $1 " "){vals[dev]=vals[dev] " " $1 "=" $10}
+        END{for (d in health) print d, "health=" health[d] vals[d]}' <<<"$out" | sort)
+    log "$host: $(tr '\n' ';' <<<"$current")"
+
+    problems=""
+    while read -r dev rest; do
+        [ -n "$dev" ] || continue
+        [[ " $rest " == *" health=PASSED "* ]] || problems+="$dev: SMART overall health is NOT PASSED ($rest)"$'\n'
+        for kv in $rest; do
+            k=${kv%%=*}; v=${kv#*=}; [[ $k =~ ^[0-9]+$ ]] || continue
+            old=$(awk -v d="$dev" -v k="$k" '$1==d {for(i=2;i<=NF;i++){split($i,a,"="); if(a[1]==k) print a[2]}}' "$base_f" 2>/dev/null)
+            if [ -n "$old" ] && [ "$v" -gt "$old" ] 2>/dev/null; then
+                problems+="$dev: attribute $k went from $old to $v"$'\n'
+            fi
+        done
+    done <<<"$current"
+
+    if [ ! -f "$base_f" ]; then
+        echo "$current" > "$base_f"; log "$host: baseline recorded"
+    elif [ -n "$problems" ]; then
+        alert "$host" smart "[Mom] $host disk health getting worse" \
+"The disk in $host is reporting new errors:
+
+$problems
+(5 = reallocated sectors, 187 = uncorrectable errors, 197 = pending sectors, 198 = offline uncorrectable.)
+Plan: check her files are synced to the server, then replace the drive. Details: ~/mom-pc/CLAUDE.md.
+Baseline: $base_f (delete it to accept the new values as normal)."
+    else
+        clear_alert "$host" smart
+    fi
+done
+exit 0

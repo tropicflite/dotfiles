@@ -1,0 +1,286 @@
+#!/bin/bash
+# mom-setup — idempotent post-install for Deanna's Linux Mint 22.3 Xfce machines
+# (mom-pc, mom-aio, mom-laptop). Source of truth: ~/mom-pc/CLAUDE.md on the server.
+# Re-running it is safe and is how the machines are kept identical.
+#
+# Runs ON the target, as root. From the server, after the bootstrap below:
+#   ssh mom-x 'sudo install -m600 /dev/stdin /root/rustdesk-pw' < ~/mom-pc/secrets/rustdesk-mom-aio.txt   # first run only
+#   ssh mom-x 'sudo bash -s -- --hostname mom-x [--radeon-pin] [--blacklist-wl]' < ~/dotfiles/scripts/mom/mom-setup
+#
+# Bootstrap (Matt, locally on the fresh install, typing her password; no secrets in chat):
+#   sudo apt install -y openssh-server ; then create `matt` with the server's key (this script re-asserts all of it).
+#
+# Needs her desktop session running (auto-login) for the Xfce stage; otherwise that stage is skipped
+# with a warning; just re-run once she's logged in.
+#
+# Flags:
+#   --hostname NAME   required (mom-pc | mom-aio | mom-laptop)
+#   --radeon-pin      GRUB: radeon.cik_support=1 amdgpu.cik_support=0 (AIO: Kabini blacks out on amdgpu)
+#   --blacklist-wl    blacklist Broadcom wl (laptop; Wi-Fi is the TP-Link T3U, mainline rtw88)
+#   --skip-upgrade    don't run the full apt upgrade
+#
+# Not yet here (TODO): Syncthing between the three + server peer; printer/scanner; laptop PIN lock (undecided).
+
+set -euo pipefail
+
+HOSTNAME_WANT="" RADEON=0 WL=0 UPGRADE=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hostname) HOSTNAME_WANT="$2"; shift ;;
+    --radeon-pin) RADEON=1 ;;
+    --blacklist-wl) WL=1 ;;
+    --skip-upgrade) UPGRADE=0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+case "$HOSTNAME_WANT" in mom-pc|mom-aio|mom-laptop) ;; *) echo "--hostname mom-pc|mom-aio|mom-laptop required" >&2; exit 2 ;; esac
+
+# ---- constants ---------------------------------------------------------------
+SERVER_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO9zV2yl4XaOgBpqo16RwDdEA9PTtLXCMWomSbB4S9FR server'
+IMMICH_URL='http://100.65.250.53:2284'
+RUSTDESK_VER=1.5.3
+RUSTDESK_SHA256=81096d2f65fd43352540c351bca15bb0712a2a6f9efa4c95e9fff25cb97b3b81   # matches GitHub's published asset digest
+SHE=deanna
+SHE_UID=$(id -u "$SHE")
+SHE_HOME=$(getent passwd "$SHE" | cut -d: -f6)
+export DEBIAN_FRONTEND=noninteractive
+
+CHANGED_FILE=$(mktemp); trap 'rm -f "$CHANGED_FILE"' EXIT
+step() { printf '\n== %s\n' "$*"; }
+note() { echo "$*" >> "$CHANGED_FILE"; echo "   changed: $*"; }  # file, not array: survives pipeline subshells
+# write_if_different DEST MODE OWNER  (content on stdin)
+write_if_different() {
+  local dest=$1 mode=$2 owner=$3 tmp
+  tmp=$(mktemp)
+  cat > "$tmp"
+  if [ -f "$dest" ] && cmp -s "$tmp" "$dest"; then rm -f "$tmp"; return 1; fi
+  install -D -m "$mode" -o "${owner%%:*}" -g "${owner##*:}" "$tmp" "$dest"
+  rm -f "$tmp"
+  note "$dest"
+  return 0
+}
+
+# ---- 1. hostname ---------------------------------------------------------------
+step "hostname"
+if [ "$(hostnamectl --static)" != "$HOSTNAME_WANT" ]; then
+  hostnamectl set-hostname "$HOSTNAME_WANT"
+  sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HOSTNAME_WANT/" /etc/hosts
+  note "hostname → $HOSTNAME_WANT"
+fi
+
+# ---- 2. matt admin account (key-only, NOPASSWD, hidden from greeter) ------------
+step "matt account"
+if ! id matt >/dev/null 2>&1; then
+  useradd -m -s /bin/bash matt
+  note "created user matt"
+fi
+passwd -l matt >/dev/null 2>&1 || true
+install -d -m 700 -o matt -g matt /home/matt/.ssh
+if ! grep -qF "${SERVER_KEY% *}" /home/matt/.ssh/authorized_keys 2>/dev/null; then
+  echo "$SERVER_KEY" >> /home/matt/.ssh/authorized_keys
+  note "server key added to matt's authorized_keys"
+fi
+chown matt:matt /home/matt/.ssh/authorized_keys; chmod 600 /home/matt/.ssh/authorized_keys
+if printf 'matt ALL=(ALL) NOPASSWD:ALL\n' | write_if_different /etc/sudoers.d/matt 440 root:root; then
+  visudo -cf /etc/sudoers.d/matt >/dev/null || { rm -f /etc/sudoers.d/matt; echo "sudoers check failed" >&2; exit 1; }
+fi
+printf '[User]\nSystemAccount=true\n' | write_if_different /var/lib/AccountsService/users/matt 600 root:root || true
+
+# ---- 3. sshd key-only ----------------------------------------------------------
+step "sshd"
+dpkg -s openssh-server >/dev/null 2>&1 || { apt-get install -y openssh-server; note "openssh-server"; }
+if printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
+     | write_if_different /etc/ssh/sshd_config.d/10-key-only.conf 644 root:root; then
+  sshd -t && systemctl reload ssh
+fi
+
+# ---- 4. deanna: standard user, auto-login --------------------------------------
+step "deanna account"
+if id -nG "$SHE" | tr ' ' '\n' | grep -qx sudo; then
+  # only drop sudo once matt verifiably works, so we never lock ourselves out
+  if [ -s /home/matt/.ssh/authorized_keys ] && [ -f /etc/sudoers.d/matt ]; then
+    gpasswd -d "$SHE" sudo >/dev/null; note "$SHE removed from sudo"
+  fi
+fi
+id -nG "$SHE" | tr ' ' '\n' | grep -qx lpadmin || { usermod -aG lpadmin "$SHE"; note "$SHE added to lpadmin"; }
+printf '[Seat:*]\nautologin-guest=false\nautologin-user=%s\nautologin-user-timeout=0\n' "$SHE" \
+  | write_if_different /etc/lightdm/lightdm.conf.d/90-mom-autologin.conf 644 root:root || true
+
+# ---- 5. machine-specific -------------------------------------------------------
+step "machine-specific"
+if [ $RADEON = 1 ] && ! grep -q 'radeon.cik_support=1' /etc/default/grub; then
+  [ -f /etc/default/grub.orig ] || cp -a /etc/default/grub /etc/default/grub.orig
+  sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 radeon.cik_support=1 amdgpu.cik_support=0"/' /etc/default/grub
+  update-grub
+  note "GRUB radeon pin (reboot needed)"
+fi
+if [ $WL = 1 ]; then
+  printf '# Broadcom BCM43142: wl drops traffic for hours; Wi-Fi is the USB T3U (rtw88)\nblacklist wl\n' \
+    | write_if_different /etc/modprobe.d/blacklist-broadcom-wl.conf 644 root:root || true
+  lsmod | grep -qw wl && { modprobe -r wl || true; }
+fi
+
+# ---- 6. apt repos + packages ---------------------------------------------------
+step "apt repos"
+install -d -m 755 /usr/share/keyrings
+if [ ! -s /usr/share/keyrings/tailscale-archive-keyring.gpg ]; then
+  curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  note "tailscale keyring"
+fi
+printf '# Tailscale packages for ubuntu noble\ndeb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main\n' \
+  | write_if_different /etc/apt/sources.list.d/tailscale.list 644 root:root || true
+if [ ! -s /usr/share/keyrings/google-chrome.gpg ]; then
+  curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
+  note "google keyring"
+fi
+# Same content the google-chrome package writes itself, so it leaves it alone.
+if [ ! -f /etc/apt/sources.list.d/google-chrome.sources ]; then
+  cat > /etc/apt/sources.list.d/google-chrome.sources <<'EOF'
+### THIS FILE IS AUTOMATICALLY CONFIGURED ###
+# Changes to this file will not be preserved.
+# This file will not be recreated if removed.
+X-Repolib-Name: Google Chrome
+Types: deb
+URIs: https://dl.google.com/linux/chrome-stable/deb/
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/google-chrome.gpg
+EOF
+  note "google-chrome.sources"
+fi
+
+step "packages"
+apt-get update -qq
+want=(google-chrome-stable tailscale openssh-server curl smartmontools)
+missing=(); for p in "${want[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+[ ${#missing[@]} -eq 0 ] || { apt-get install -y "${missing[@]}"; note "installed: ${missing[*]}"; }
+if [ "$(dpkg-query -W -f='${Version}' rustdesk 2>/dev/null)" != "$RUSTDESK_VER" ]; then
+  deb=/var/cache/rustdesk-$RUSTDESK_VER-x86_64.deb
+  curl -fsSL -o "$deb" "https://github.com/rustdesk/rustdesk/releases/download/$RUSTDESK_VER/rustdesk-$RUSTDESK_VER-x86_64.deb"
+  echo "$RUSTDESK_SHA256  $deb" | sha256sum -c --quiet || { echo "RustDesk checksum mismatch" >&2; rm -f "$deb"; exit 1; }
+  apt-get install -y "$deb"; rm -f "$deb"
+  note "rustdesk $RUSTDESK_VER"
+fi
+if [ $UPGRADE = 1 ]; then
+  apt-get -y -o Dpkg::Options::=--force-confold full-upgrade
+  apt-get -y autoremove
+fi
+
+# ---- 7. automatic updates ------------------------------------------------------
+step "automatic updates"
+mintupdate-automation upgrade enable >/dev/null 2>&1 || true
+mintupdate-automation autoremove enable >/dev/null 2>&1 || true
+
+# ---- 8. Tailscale ---------------------------------------------------------------
+step "tailscale"
+systemctl enable --now tailscaled >/dev/null 2>&1
+if tailscale status >/dev/null 2>&1; then
+  tailscale set --accept-dns=false --accept-routes=false --hostname="$HOSTNAME_WANT" --exit-node=
+  echo "   tailscale up: $(tailscale ip -4)  (check key expiry is disabled in the admin console)"
+else
+  echo "   NOT LOGGED IN. Run this, then open the URL it prints (Matt approves in the admin console):"
+  echo "   sudo tailscale up --accept-dns=false --accept-routes=false --hostname=$HOSTNAME_WANT"
+fi
+
+# ---- 9. RustDesk -----------------------------------------------------------------
+step "rustdesk"
+systemctl enable --now rustdesk >/dev/null 2>&1 || true
+rustdesk --option direct-server Y >/dev/null 2>&1 || true
+rustdesk --option verification-method use-permanent-password >/dev/null 2>&1 || true
+if [ -s /root/rustdesk-pw ]; then
+  rustdesk --password "$(tr -d '\n' < /root/rustdesk-pw)" >/dev/null 2>&1 && note "rustdesk permanent password set"
+  shred -u /root/rustdesk-pw
+fi
+
+# ---- 10. Chrome: no keyring prompt, Photos bookmark -------------------------------
+step "chrome"
+printf '{\n  "ManagedBookmarks": [\n    { "toplevel_name": "Photos" },\n    { "name": "My photos", "url": "%s" }\n  ]\n}\n' "$IMMICH_URL" \
+  | write_if_different /etc/opt/chrome/policies/managed/mom.json 644 root:root || true
+src=/usr/share/applications/google-chrome.desktop
+apps="$SHE_HOME/.local/share/applications"
+if [ -f "$src" ]; then
+  sed 's#^Exec=/usr/bin/google-chrome-stable#Exec=/usr/bin/google-chrome-stable --password-store=basic#' "$src" \
+    | write_if_different "$apps/google-chrome.desktop" 644 "$SHE:$SHE" || true
+  install -d -o "$SHE" -g "$SHE" "$SHE_HOME/Desktop"
+  if ! cmp -s "$apps/google-chrome.desktop" "$SHE_HOME/Desktop/google-chrome.desktop"; then
+    install -m 755 -o "$SHE" -g "$SHE" "$apps/google-chrome.desktop" "$SHE_HOME/Desktop/google-chrome.desktop"
+    note "Chrome desktop icon"
+  fi
+fi
+
+# ---- 11. her desktop session (Xfce) ----------------------------------------------
+step "xfce (her session)"
+BUS="unix:path=/run/user/$SHE_UID/bus"
+asher() { sudo -u "$SHE" env DBUS_SESSION_BUS_ADDRESS="$BUS" DISPLAY=:0 XAUTHORITY="$SHE_HOME/.Xauthority" "$@"; }
+# xset CHANNEL PROP TYPE VALUE: create-or-set, report only real changes
+xset_() {
+  local cur; cur=$(asher xfconf-query -c "$1" -p "$2" 2>/dev/null || echo "__unset__")
+  [ "$cur" = "$4" ] && return 0
+  asher xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4" 2>/dev/null || asher xfconf-query -c "$1" -p "$2" -s "$4"
+  note "xfconf $1 $2 = $4"
+}
+if [ -S "/run/user/$SHE_UID/bus" ] && asher xfconf-query -c xsettings -l >/dev/null 2>&1; then
+  # text size
+  xset_ xsettings /Xft/DPI int 120
+  xset_ xsettings /Gtk/FontName string "Ubuntu 11"
+  # desktop: big icons, nothing but what we put there
+  xset_ xfce4-desktop /desktop-icons/icon-size uint 72
+  for i in show-filesystem show-home show-removable show-trash; do xset_ xfce4-desktop /desktop-icons/file-icons/$i bool false; done
+  # no lock screen, no auto-suspend on AC
+  xset_ xfce4-power-manager /xfce4-power-manager/lock-screen-suspend-hibernate bool false
+  xset_ xfce4-power-manager /xfce4-power-manager/inactivity-on-ac uint 0
+  xset_ xfce4-screensaver /lock/enabled bool false
+  xset_ xfce4-screensaver /lock/sleep-activation bool false
+  printf '[Desktop Entry]\nType=Application\nName=Screen Locker\nExec=light-locker\nHidden=true\n' \
+    | write_if_different "$SHE_HOME/.config/autostart/light-locker.desktop" 644 "$SHE:$SHE" || true
+  pkill -u "$SHE" -x light-locker 2>/dev/null || true
+  # trusted desktop icon (no "untrusted launcher" prompt)
+  d="$SHE_HOME/Desktop/google-chrome.desktop"
+  [ -f "$d" ] && asher gio set -t string "$d" metadata::xfce-exe-checksum "$(sha256sum "$d" | cut -d' ' -f1)" 2>/dev/null || true
+  # panel: Mint default layout = plugin-3 Firefox, plugin-4 Terminal, plugin-5 Files launchers.
+  panel_changed=0
+  if [ "$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-3 2>/dev/null)" = launcher ]; then
+    l3="$SHE_HOME/.config/xfce4/panel/launcher-3"
+    cur=$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-3/items 2>/dev/null | tail -n +3)
+    if ! grep -q 'password-store=basic' "$l3/$cur" 2>/dev/null; then
+      install -d -o "$SHE" -g "$SHE" "$l3"
+      install -m 644 -o "$SHE" -g "$SHE" "$apps/google-chrome.desktop" "$l3/mom-chrome.desktop"
+      asher xfconf-query -c xfce4-panel -p /plugins/plugin-3/items -a -t string -s mom-chrome.desktop
+      note "panel: launcher 3 → Chrome"; panel_changed=1
+    fi
+  fi
+  ids=$(asher xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids 2>/dev/null | tail -n +3)
+  if echo "$ids" | grep -qx 4; then
+    args=(); for i in $ids; do [ "$i" = 4 ] || args+=(-t int -s "$i"); done
+    asher xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -a "${args[@]}"
+    note "panel: Terminal launcher removed"; panel_changed=1
+  fi
+  [ "$(asher xfconf-query -c xfce4-panel -p /panels/panel-1/size)" = 44 ] || { asher xfconf-query -c xfce4-panel -p /panels/panel-1/size -s 44; panel_changed=1; note "panel size 44"; }
+  [ "$(asher xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size)" = 0 ] || { asher xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size -s 0; panel_changed=1; note "panel icon-size auto"; }
+  # menu favourites: Chrome instead of Firefox/Thunderbird
+  fav=$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites 2>/dev/null | tail -n +3 | tr '\n' ' ')
+  want_fav="google-chrome.desktop libreoffice-writer.desktop pix.desktop org.gnome.Calculator.desktop mintinstall.desktop "
+  if [ "$fav" != "$want_fav" ]; then
+    args=(); for f in $want_fav; do args+=(-t string -s "$f"); done
+    asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites -a "${args[@]}"
+    note "menu favourites"; panel_changed=1
+  fi
+  if [ $panel_changed = 1 ]; then
+    # a backgrounded `xfce4-panel -r` died with the SSH session once and left her with no panel:
+    # quit it, then start a fully detached one and verify
+    asher xfce4-panel -q >/dev/null 2>&1 || true; sleep 2
+    pgrep -u "$SHE" -x xfce4-panel >/dev/null || asher setsid -f xfce4-panel </dev/null >/dev/null 2>&1
+    sleep 3; pgrep -u "$SHE" -x xfce4-panel >/dev/null && echo "   panel restarted" || echo "   WARNING: panel not running!"
+  fi
+else
+  echo "   WARNING: her session isn't running; skipped. Re-run after she's logged in (auto-login)."
+fi
+
+# ---- summary -----------------------------------------------------------------------
+step "summary for $HOSTNAME_WANT"
+if [ ! -s "$CHANGED_FILE" ]; then echo "   nothing changed (already up to date)"; else sed 's/^/   - /' "$CHANGED_FILE"; fi
+[ -f /var/run/reboot-required ] && echo "   REBOOT REQUIRED"
+exit 0
