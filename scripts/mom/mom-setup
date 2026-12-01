@@ -245,6 +245,7 @@ step "chrome"
 # scam/"your computer is infected" ads; force-installed so it can't be removed or disabled by accident.
 # All other extensions blocked (scam pages push "helpful" extensions); allowlist = uBOL + Google Docs Offline (Chrome default).
 # SafeBrowsingProtectionLevel 2 = Enhanced Safe Browsing. Approved by Matt 2026-12-01.
+# ExtensionSettings "removed": classic uBlock Origin (MV2, dead in current Chrome) arrived via sync from her old PC; purge it.
 cat <<EOF_POLICY | write_if_different /etc/opt/chrome/policies/managed/mom.json 644 root:root || true
 {
   "ManagedBookmarks": [
@@ -259,6 +260,9 @@ cat <<EOF_POLICY | write_if_different /etc/opt/chrome/policies/managed/mom.json 
     "ddkjiahejlhfcafbddmgiahcphecmpfh",
     "ghbmnnjooekpmoecnnnilnnbdlolhkhi"
   ],
+  "ExtensionSettings": {
+    "cjpalhdlnbpafiamejdnhcphjbkeiagm": { "installation_mode": "removed" }
+  },
   "SafeBrowsingProtectionLevel": 2
 }
 EOF_POLICY
