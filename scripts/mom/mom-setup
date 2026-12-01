@@ -219,8 +219,19 @@ fi
 
 # ---- 10. Chrome: no keyring prompt, Photos bookmark -------------------------------
 step "chrome"
-printf '{\n  "ManagedBookmarks": [\n    { "toplevel_name": "Photos" },\n    { "name": "My photos", "url": "%s" }\n  ]\n}\n' "$IMMICH_URL" \
-  | write_if_different /etc/opt/chrome/policies/managed/mom.json 644 root:root || true
+# ExtensionInstallForcelist: uBlock Origin Lite (ddkj…; ID checked against the Web Store 2026-12-01). Blocks ads incl.
+# scam/"your computer is infected" ads; force-installed so it can't be removed or disabled by accident.
+cat <<EOF_POLICY | write_if_different /etc/opt/chrome/policies/managed/mom.json 644 root:root || true
+{
+  "ManagedBookmarks": [
+    { "toplevel_name": "Photos" },
+    { "name": "My photos", "url": "$IMMICH_URL" }
+  ],
+  "ExtensionInstallForcelist": [
+    "ddkjiahejlhfcafbddmgiahcphecmpfh;https://clients2.google.com/service/update2/crx"
+  ]
+}
+EOF_POLICY
 src=/usr/share/applications/google-chrome.desktop
 apps="$SHE_HOME/.local/share/applications"
 if [ -f "$src" ]; then
