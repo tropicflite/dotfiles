@@ -44,7 +44,7 @@ docker events \
     --filter 'event=health_status' \
     --format '{{.Actor.Attributes.name}} {{.Action}}' | \
 while IFS= read -r line; do
-    name="${line% *}"
+    name="${line%% *}"   # first word; names have no spaces (was % *, which left "health_status:" on)
     action="${line#* }"
     if [[ "$action" == "health_status: unhealthy" ]]; then
         notify_unhealthy "$name"
