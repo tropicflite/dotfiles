@@ -122,7 +122,9 @@ if ! $PROBLEM; then
 fi
 
 SUBJECT="[Fleet] Update digest — $TODAY (needs attention)"
-printf '%s' "$OUT" | grep -q '^Reboot required: yes' && SUBJECT="$SUBJECT, reboot required somewhere"
+# Name the machine(s): each section starts "== name ==", then "Reboot required: yes|no".
+REBOOT_HOSTS=$(printf '%s\n' "$OUT" | awk '/^== .* ==$/ {h=$2} /^Reboot required: yes/ {printf "%s%s", sep, h; sep=", "}')
+[ -n "$REBOOT_HOSTS" ] && SUBJECT="$SUBJECT, reboot required: $REBOOT_HOSTS"
 
 # Deliberately bypasses /usr/local/bin/send-mail here: send-mail calls bare
 # `msmtp`, which resolves via $PATH to the alert-digest queue shim
