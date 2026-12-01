@@ -17,18 +17,21 @@
 #   --hostname NAME   required (mom-pc | mom-aio | mom-laptop)
 #   --radeon-pin      GRUB: radeon.cik_support=1 amdgpu.cik_support=0 (AIO: Kabini blacks out on amdgpu)
 #   --blacklist-wl    blacklist Broadcom wl (laptop; Wi-Fi is the TP-Link T3U, mainline rtw88)
+#   --ignore-wifi-driver DRV  NetworkManager leaves that built-in Wi-Fi alone so the USB T3U is used
+#                     (AIO: ath9k, 2.4 GHz 5 MB/s vs T3U 55 MB/s on 5 GHz, tested 2026-12-01)
 #   --skip-upgrade    don't run the full apt upgrade
 #
 # Not yet here (TODO): Syncthing between the three + server peer; printer/scanner; laptop PIN lock (undecided).
 
 set -euo pipefail
 
-HOSTNAME_WANT="" RADEON=0 WL=0 UPGRADE=1
+HOSTNAME_WANT="" RADEON=0 WL=0 UPGRADE=1 IGNORE_WIFI=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --hostname) HOSTNAME_WANT="$2"; shift ;;
     --radeon-pin) RADEON=1 ;;
     --blacklist-wl) WL=1 ;;
+    --ignore-wifi-driver) IGNORE_WIFI="$2"; shift ;;
     --skip-upgrade) UPGRADE=0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -120,6 +123,12 @@ if [ $WL = 1 ]; then
   printf '# Broadcom BCM43142: wl drops traffic for hours; Wi-Fi is the USB T3U (rtw88)\nblacklist wl\n' \
     | write_if_different /etc/modprobe.d/blacklist-broadcom-wl.conf 644 root:root || true
   lsmod | grep -qw wl && { modprobe -r wl || true; }
+fi
+if [ -n "$IGNORE_WIFI" ]; then
+  if printf '# Built-in Wi-Fi (%s) ignored; Wi-Fi is the USB TP-Link T3U (rtw88). ~/mom-pc/CLAUDE.md\n[keyfile]\nunmanaged-devices=driver:%s\n' "$IGNORE_WIFI" "$IGNORE_WIFI" \
+       | write_if_different /etc/NetworkManager/conf.d/90-mom-no-internal-wifi.conf 644 root:root; then
+    systemctl reload NetworkManager
+  fi
 fi
 
 # ---- 6. apt repos + packages ---------------------------------------------------
