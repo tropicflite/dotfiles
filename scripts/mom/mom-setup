@@ -231,6 +231,14 @@ if [ -f "$src" ]; then
     install -m 755 -o "$SHE" -g "$SHE" "$apps/google-chrome.desktop" "$SHE_HOME/Desktop/google-chrome.desktop"
     note "Chrome desktop icon"
   fi
+  # "Photos": Immich in its own Chrome app window (no tabs/address bar). Chrome's "Install app" needs https,
+  # so a plain launcher with --app instead. Also in the menu (Graphics).
+  printf '[Desktop Entry]\nVersion=1.0\nType=Application\nName=Photos\nComment=Your photos and videos\nExec=/usr/bin/google-chrome-stable --password-store=basic --app=%s\nIcon=multimedia-photo-manager\nTerminal=false\nCategories=Graphics;Photography;\n' "$IMMICH_URL" \
+    | write_if_different "$apps/mom-photos.desktop" 644 "$SHE:$SHE" || true
+  if ! cmp -s "$apps/mom-photos.desktop" "$SHE_HOME/Desktop/mom-photos.desktop"; then
+    install -m 755 -o "$SHE" -g "$SHE" "$apps/mom-photos.desktop" "$SHE_HOME/Desktop/mom-photos.desktop"
+    note "Photos desktop icon"
+  fi
 fi
 
 # ---- 11. her desktop session (Xfce) ----------------------------------------------
@@ -260,8 +268,9 @@ if [ -S "/run/user/$SHE_UID/bus" ] && asher xfconf-query -c xsettings -l >/dev/n
     | write_if_different "$SHE_HOME/.config/autostart/light-locker.desktop" 644 "$SHE:$SHE" || true
   pkill -u "$SHE" -x light-locker 2>/dev/null || true
   # trusted desktop icon (no "untrusted launcher" prompt)
-  d="$SHE_HOME/Desktop/google-chrome.desktop"
-  [ -f "$d" ] && asher gio set -t string "$d" metadata::xfce-exe-checksum "$(sha256sum "$d" | cut -d' ' -f1)" 2>/dev/null || true
+  for d in "$SHE_HOME/Desktop/google-chrome.desktop" "$SHE_HOME/Desktop/mom-photos.desktop"; do
+    [ -f "$d" ] && asher gio set -t string "$d" metadata::xfce-exe-checksum "$(sha256sum "$d" | cut -d' ' -f1)" 2>/dev/null || true
+  done
   # panel: Mint default layout = plugin-3 Firefox, plugin-4 Terminal, plugin-5 Files launchers.
   panel_changed=0
   if [ "$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-3 2>/dev/null)" = launcher ]; then
