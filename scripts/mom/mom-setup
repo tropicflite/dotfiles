@@ -126,8 +126,21 @@ if [ $WL = 1 ]; then
 fi
 if [ -n "$IGNORE_WIFI" ]; then
   if printf '# Built-in Wi-Fi (%s) ignored; Wi-Fi is the USB TP-Link T3U (rtw88). ~/mom-pc/CLAUDE.md\n[keyfile]\nunmanaged-devices=driver:%s\n' "$IGNORE_WIFI" "$IGNORE_WIFI" \
-       | write_if_different /etc/NetworkManager/conf.d/90-mom-no-internal-wifi.conf 644 root:root; then
+       | write_if_different /etc/NetworkManager/conf.d/zz-mom-no-internal-wifi.conf 644 root:root; then
     systemctl reload NetworkManager
+  fi
+  # "zz-": Mint's ubuntu-system-adjustments.conf sets unmanaged-devices=none and the last file read wins
+  # (a 90- name was silently overridden at boot, 2026-12-01). Remove that old name.
+  rm -f /etc/NetworkManager/conf.d/90-mom-no-internal-wifi.conf
+  # move an active connection off the ignored radio onto the USB one
+  wifi_by_driver() {  # print "iface driver" for each Wi-Fi interface
+    local d; for d in /sys/class/net/wl*; do [ -e "$d/device/driver" ] && echo "$(basename "$d") $(basename "$(readlink "$d/device/driver")")"; done; return 0
+  }
+  ign=$(wifi_by_driver | awk -v drv="$IGNORE_WIFI" '$2==drv {print $1; exit}')
+  usb=$(wifi_by_driver | awk -v drv="$IGNORE_WIFI" '$2!=drv {print $1; exit}')
+  if [ -n "$ign" ] && [ -n "$usb" ] && [ "$(nmcli -g GENERAL.STATE dev show "$ign" 2>/dev/null | cut -d' ' -f1)" = 100 ]; then
+    con=$(nmcli -g GENERAL.CONNECTION dev show "$ign")
+    nmcli dev disconnect "$ign" >/dev/null; nmcli con up "$con" ifname "$usb" >/dev/null && note "Wi-Fi moved $ign → $usb"
   fi
 fi
 
