@@ -213,7 +213,11 @@ systemctl enable --now rustdesk >/dev/null 2>&1 || true
 rustdesk --option direct-server Y >/dev/null 2>&1 || true
 rustdesk --option verification-method use-permanent-password >/dev/null 2>&1 || true
 if [ -s /root/rustdesk-pw ]; then
-  rustdesk --password "$(tr -d '\n' < /root/rustdesk-pw)" >/dev/null 2>&1 && note "rustdesk permanent password set"
+  # the secrets file is one line "… password (…): <pw>": the password is the LAST whitespace-separated field
+  # (2026-12-01: using the whole line set a wrong password on mom-pc)
+  pw=$(awk 'NF {p=$NF} END {printf "%s", p}' /root/rustdesk-pw)
+  if [ ${#pw} -ge 8 ] && rustdesk --password "$pw" >/dev/null 2>&1; then note "rustdesk permanent password set"; else echo "   WARNING: rustdesk password NOT set"; fi
+  unset pw
   shred -u /root/rustdesk-pw
 fi
 
