@@ -311,11 +311,13 @@ if [ -S "/run/user/$SHE_UID/bus" ] && asher xfconf-query -c xsettings -l >/dev/n
   [ "$(asher xfconf-query -c xfce4-panel -p /panels/panel-1/size)" = 44 ] || { asher xfconf-query -c xfce4-panel -p /panels/panel-1/size -s 44; panel_changed=1; note "panel size 44"; }
   [ "$(asher xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size)" = 0 ] || { asher xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size -s 0; panel_changed=1; note "panel icon-size auto"; }
   # menu favourites: Chrome instead of Firefox/Thunderbird
-  fav=$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites 2>/dev/null | tail -n +3 | tr '\n' ' ')
+  # (on a fresh install the property doesn't exist yet until the menu is first opened: create it)
+  fav=$(asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites 2>/dev/null | tail -n +3 | tr '\n' ' ' || true)
   want_fav="google-chrome.desktop libreoffice-writer.desktop pix.desktop org.gnome.Calculator.desktop mintinstall.desktop "
   if [ "$fav" != "$want_fav" ]; then
     args=(); for f in $want_fav; do args+=(-t string -s "$f"); done
-    asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites -a "${args[@]}"
+    asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites -n -a "${args[@]}" 2>/dev/null \
+      || asher xfconf-query -c xfce4-panel -p /plugins/plugin-1/favorites -a "${args[@]}"
     note "menu favourites"; panel_changed=1
   fi
   if [ $panel_changed = 1 ]; then

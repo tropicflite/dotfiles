@@ -30,6 +30,10 @@ Host mom-aio
   HostName 100.125.126.12
   User matt
 
+Host mom-pc
+  HostName 192.168.50.45
+  User matt
+
 Host router
   HostName 192.168.50.1
   User admin
