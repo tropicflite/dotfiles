@@ -221,6 +221,8 @@ fi
 step "chrome"
 # ExtensionInstallForcelist: uBlock Origin Lite (ddkj…; ID checked against the Web Store 2026-12-01). Blocks ads incl.
 # scam/"your computer is infected" ads; force-installed so it can't be removed or disabled by accident.
+# All other extensions blocked (scam pages push "helpful" extensions); allowlist = uBOL + Google Docs Offline (Chrome default).
+# SafeBrowsingProtectionLevel 2 = Enhanced Safe Browsing. Approved by Matt 2026-12-01.
 cat <<EOF_POLICY | write_if_different /etc/opt/chrome/policies/managed/mom.json 644 root:root || true
 {
   "ManagedBookmarks": [
@@ -229,7 +231,13 @@ cat <<EOF_POLICY | write_if_different /etc/opt/chrome/policies/managed/mom.json 
   ],
   "ExtensionInstallForcelist": [
     "ddkjiahejlhfcafbddmgiahcphecmpfh;https://clients2.google.com/service/update2/crx"
-  ]
+  ],
+  "ExtensionInstallBlocklist": ["*"],
+  "ExtensionInstallAllowlist": [
+    "ddkjiahejlhfcafbddmgiahcphecmpfh",
+    "ghbmnnjooekpmoecnnnilnnbdlolhkhi"
+  ],
+  "SafeBrowsingProtectionLevel": 2
 }
 EOF_POLICY
 src=/usr/share/applications/google-chrome.desktop
