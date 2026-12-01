@@ -111,7 +111,10 @@ sync_path /mnt/data/radicale/collections radicale-collections
 log "syncthing config (device key - losing it means re-pairing every peer; index-v2 db is rebuildable, skipped as it's live sqlite) + synced data (added 2026-10-01)..."
 sync_path "$DOCKER/syncthing/config" syncthing-config --exclude=index-v2/ --exclude=syncthing.lock
 # All Syncthing folders live in "my stuff" since 2026-10-27 (was /mnt/data/syncthing -> syncthing-data, old backup dir removed 2026-11-22)
-sync_path "/mnt/data/my stuff" my-stuff
+# Google Takeout excluded (2026-12-01): a 40 GB raw archive whose photos are
+# already mirrored here inside the Immich library; still in B2 via restic-b2.
+# This 320 GB disk hit 87% holding Mom's photos three times over.
+sync_path "/mnt/data/my stuff" my-stuff --exclude='/Mom PC backup/Google Takeout/'
 
 log "cleaning up .deleted-* dirs older than 30 days..."
 find "$BACKUP_BASE" -maxdepth 1 -name '.deleted-*' -mtime +30 -exec rm -rf {} +
