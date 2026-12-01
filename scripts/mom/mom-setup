@@ -21,7 +21,7 @@
 #                     (AIO: ath9k, 2.4 GHz 5 MB/s vs T3U 55 MB/s on 5 GHz, tested 2026-12-01)
 #   --skip-upgrade    don't run the full apt upgrade
 #
-# Not yet here (TODO): Syncthing between the three + server peer; printer/scanner; laptop PIN lock (undecided).
+# Not yet here (TODO): printer sharing flags; laptop PIN lock (undecided).
 
 set -euo pipefail
 
@@ -174,9 +174,18 @@ EOF
   note "google-chrome.sources"
 fi
 
+# Syncthing (stable-v2 channel = same major as the server's container)
+install -d -m 755 /etc/apt/keyrings
+if [ ! -s /etc/apt/keyrings/syncthing-archive-keyring.gpg ]; then
+  curl -fsSL https://syncthing.net/release-key.gpg -o /etc/apt/keyrings/syncthing-archive-keyring.gpg
+  note "syncthing keyring"
+fi
+printf 'deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable-v2\n' \
+  | write_if_different /etc/apt/sources.list.d/syncthing.list 644 root:root || true
+
 step "packages"
 apt-get update -qq
-want=(google-chrome-stable tailscale openssh-server curl smartmontools)
+want=(google-chrome-stable tailscale openssh-server curl smartmontools syncthing)
 missing=(); for p in "${want[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 [ ${#missing[@]} -eq 0 ] || { apt-get install -y "${missing[@]}"; note "installed: ${missing[*]}"; }
 if [ "$(dpkg-query -W -f='${Version}' rustdesk 2>/dev/null)" != "$RUSTDESK_VER" ]; then
@@ -333,6 +342,46 @@ if [ -S "/run/user/$SHE_UID/bus" ] && asher xfconf-query -c xsettings -l >/dev/n
   fi
 else
   echo "   WARNING: her session isn't running; skipped. Re-run after she's logged in (auto-login)."
+fi
+
+# ---- 12. Syncthing: her folders, synced through the server ------------------------
+# Star topology: each machine talks only to the server (always on; folders live in "my stuff/Mom files",
+# so they're in restic-b2 and the server keeps deleted/overwritten files 90 days, trashcan versioning).
+# No discovery/relays/NAT (Tailscale only), like the server. New machine: run this, then add the printed
+# device ID on the server and share the mom-* folders with it (see ~/mom-pc/CLAUDE.md).
+step "syncthing"
+ST_SERVER_ID=RNVAYL3-H7Q7GE2-XPUKVVH-KIHZWR3-6UGDB7B-7CMG6LF-RRG6QLD-74KYGQ5
+ST_SERVER_ADDR=tcp://100.65.250.53:22000
+systemctl is-enabled -q syncthing@"$SHE" 2>/dev/null || { systemctl enable --now syncthing@"$SHE" >/dev/null 2>&1; note "syncthing@$SHE enabled"; }
+systemctl is-active -q syncthing@"$SHE" || systemctl start syncthing@"$SHE"
+st_cfg=""; for _ in $(seq 1 60); do
+  st_cfg=$(ls "$SHE_HOME"/.local/state/syncthing/config.xml "$SHE_HOME"/.config/syncthing/config.xml 2>/dev/null | head -1 || true)
+  [ -n "$st_cfg" ] && grep -q '<apikey>' "$st_cfg" && break; sleep 1; done
+ST_KEY=$(grep -oP '(?<=<apikey>)[^<]+' "$st_cfg" 2>/dev/null || true)
+st() { curl -fsS -H "X-API-Key: $ST_KEY" -H 'Content-Type: application/json' "$@"; }
+for _ in $(seq 1 30); do st http://127.0.0.1:8384/rest/system/ping >/dev/null 2>&1 && break; sleep 1; done
+if st http://127.0.0.1:8384/rest/system/ping >/dev/null 2>&1; then
+  st -X PATCH http://127.0.0.1:8384/rest/config/options -d '{"globalAnnounceEnabled":false,"relaysEnabled":false,
+     "localAnnounceEnabled":false,"natEnabled":false,"urAccepted":-1,"crashReportingEnabled":false,"autoUpgradeIntervalH":0}' >/dev/null
+  st -X PUT "http://127.0.0.1:8384/rest/config/devices/$ST_SERVER_ID" \
+     -d "{\"deviceID\":\"$ST_SERVER_ID\",\"name\":\"server\",\"addresses\":[\"$ST_SERVER_ADDR\"]}" >/dev/null
+  if st http://127.0.0.1:8384/rest/config/folders/default >/dev/null 2>&1; then
+    st -X DELETE http://127.0.0.1:8384/rest/config/folders/default >/dev/null; rmdir "$SHE_HOME/Sync" 2>/dev/null || true
+    note "syncthing default folder removed"
+  fi
+  # launchers are per machine (and carry local trust metadata): never sync them
+  printf '*.desktop\n' | write_if_different "$SHE_HOME/Desktop/.stignore" 644 "$SHE:$SHE" || true
+  for f in Desktop Documents Downloads Music; do
+    id="mom-${f,,}"; install -d -o "$SHE" -g "$SHE" "$SHE_HOME/$f"
+    if ! st "http://127.0.0.1:8384/rest/config/folders/$id" >/dev/null 2>&1; then
+      st -X PUT "http://127.0.0.1:8384/rest/config/folders/$id" -d "{\"id\":\"$id\",\"label\":\"$f\",\"path\":\"$SHE_HOME/$f\",
+         \"type\":\"sendreceive\",\"fsWatcherEnabled\":true,\"devices\":[{\"deviceID\":\"$ST_SERVER_ID\"}]}" >/dev/null
+      note "syncthing folder $id"
+    fi
+  done
+  echo "   syncthing device id: $(st http://127.0.0.1:8384/rest/system/status | python3 -c 'import json,sys; print(json.load(sys.stdin)["myID"])')"
+else
+  echo "   WARNING: syncthing API not reachable; skipped (re-run)"
 fi
 
 # ---- summary -----------------------------------------------------------------------
