@@ -19,13 +19,17 @@
 #   --blacklist-wl    blacklist Broadcom wl (laptop; Wi-Fi is the TP-Link T3U, mainline rtw88)
 #   --ignore-wifi-driver DRV  NetworkManager leaves that built-in Wi-Fi alone so the USB T3U is used
 #                     (AIO: ath9k, 2.4 GHz 5 MB/s vs T3U 55 MB/s on 5 GHz, tested 2026-12-01)
+#   --print-server    this machine has the Canon MX330 on USB: create its queue (Gutenprint) and share it on
+#                     the LAN + Tailscale (mom-pc)
+#   --print-client IP print to the MX330 shared by the machine at IP (Tailscale IP of mom-pc): raw queue, default
+#                     printer; a stale local USB queue is removed if the printer isn't attached here (mom-aio)
 #   --skip-upgrade    don't run the full apt upgrade
 #
-# Not yet here (TODO): printer sharing flags; laptop PIN lock (undecided).
+# Not yet here: Signal Desktop (needs her phone to link).
 
 set -euo pipefail
 
-HOSTNAME_WANT="" RADEON=0 WL=0 UPGRADE=1 IGNORE_WIFI=""
+HOSTNAME_WANT="" RADEON=0 WL=0 UPGRADE=1 IGNORE_WIFI="" PRINT_SERVER=0 PRINT_CLIENT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --hostname) HOSTNAME_WANT="$2"; shift ;;
@@ -33,6 +37,8 @@ while [ $# -gt 0 ]; do
     --blacklist-wl) WL=1 ;;
     --ignore-wifi-driver) IGNORE_WIFI="$2"; shift ;;
     --skip-upgrade) UPGRADE=0 ;;
+    --print-server) PRINT_SERVER=1 ;;
+    --print-client) PRINT_CLIENT="$2"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -185,7 +191,10 @@ printf 'deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://
 
 step "packages"
 apt-get update -qq
-want=(google-chrome-stable tailscale openssh-server curl smartmontools syncthing)
+# fonts: metric-compatible Calibri/Cambria (Carlito/Caladea) + Microsoft core fonts, so her Word files keep their layout
+echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | debconf-set-selections
+want=(google-chrome-stable tailscale openssh-server curl smartmontools syncthing
+      fonts-crosextra-carlito fonts-crosextra-caladea ttf-mscorefonts-installer)
 missing=(); for p in "${want[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 [ ${#missing[@]} -eq 0 ] || { apt-get install -y "${missing[@]}"; note "installed: ${missing[*]}"; }
 if [ "$(dpkg-query -W -f='${Version}' rustdesk 2>/dev/null)" != "$RUSTDESK_VER" ]; then
@@ -342,6 +351,43 @@ if [ -S "/run/user/$SHE_UID/bus" ] && asher xfconf-query -c xsettings -l >/dev/n
   fi
 else
   echo "   WARNING: her session isn't running; skipped. Re-run after she's logged in (auto-login)."
+fi
+
+# ---- 11b. printing: the MX330 hangs off one machine (mom-pc), the other prints through it ----------
+MX_QUEUE=MX330-series MX_CLIENT_QUEUE=MX330-on-mom-pc
+MX_DRIVER='gutenprint.5.3://bjc-MX330-series/expert'
+if [ $PRINT_SERVER = 1 ] || [ -n "$PRINT_CLIENT" ]; then step "printing"; fi
+if [ $PRINT_SERVER = 1 ]; then
+  if ! lpstat -p "$MX_QUEUE" >/dev/null 2>&1; then
+    uri=$(lpinfo --include-schemes usb -v 2>/dev/null | grep -o 'usb://Canon/MX330%20series?[^ ]*interface=1' | head -1 || true)
+    if [ -n "$uri" ]; then
+      lpadmin -p "$MX_QUEUE" -E -v "$uri" -m "$MX_DRIVER" -D "Canon MX330 series" -L "$HOSTNAME_WANT" 2>&1 | grep -v -i deprecated || true
+      lpadmin -d "$MX_QUEUE"; note "printer queue $MX_QUEUE"
+    else
+      echo "   printer not attached/on: queue not created (re-run with it plugged in)"
+    fi
+  fi
+  if lpstat -p "$MX_QUEUE" >/dev/null 2>&1; then
+    lpoptions -p "$MX_QUEUE" 2>/dev/null | grep -q 'printer-is-shared=true' || { lpadmin -p "$MX_QUEUE" -o printer-is-shared=true; note "$MX_QUEUE shared"; }
+  fi
+  cupsctl 2>/dev/null | grep -q '^_share_printers=1' || { cupsctl --share-printers; note "CUPS sharing on"; }
+  # LAN (@LOCAL) is cupsctl's default; also allow her Tailscale machines
+  if ! sed -n '/^<Location \/>/,/^<\/Location>/p' /etc/cups/cupsd.conf | grep -q '100.64.0.0/10'; then
+    [ -f /etc/cups/cupsd.conf.orig ] || cp -a /etc/cups/cupsd.conf /etc/cups/cupsd.conf.orig
+    sed -i '/^<Location \/>/,/^<\/Location>/ s|^  Allow @LOCAL$|  Allow @LOCAL\n  # Tailscale (her other machines; mom-setup)\n  Allow 100.64.0.0/10|' /etc/cups/cupsd.conf
+    systemctl restart cups; note "CUPS: Tailscale clients allowed"
+  fi
+fi
+if [ -n "$PRINT_CLIENT" ]; then
+  want_uri="ipp://$PRINT_CLIENT:631/printers/$MX_QUEUE"
+  if lpstat -p "$MX_QUEUE" >/dev/null 2>&1 && ! lsusb -d 04a9:1737 >/dev/null 2>&1; then
+    lpadmin -x "$MX_QUEUE"; note "stale local queue $MX_QUEUE removed"
+  fi
+  if [ "$(lpstat -v "$MX_CLIENT_QUEUE" 2>/dev/null | awk '{print $NF}')" != "$want_uri" ]; then
+    # raw: the server converts with Gutenprint ("everywhere" crashed the client-side universal filter, 2026-12-01)
+    lpadmin -p "$MX_CLIENT_QUEUE" -E -v "$want_uri" -m raw -D "Canon MX330 (on mom-pc)" -L mom-pc 2>&1 | grep -v -i -e deprecated -e everywhere || true
+    lpadmin -d "$MX_CLIENT_QUEUE"; note "printer queue $MX_CLIENT_QUEUE → $want_uri"
+  fi
 fi
 
 # ---- 12. Syncthing: her folders, synced through the server ------------------------
