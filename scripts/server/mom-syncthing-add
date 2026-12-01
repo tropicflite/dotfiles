@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""mom-syncthing-add NAME DEVICE_ID: add one of Deanna's machines to the server's Syncthing and share the mom-* folders
+with it. Run after mom-setup prints the device ID. Idempotent. Context: ~/mom-pc/CLAUDE.md."""
+import json, sys, urllib.request, re
+name, dev = sys.argv[1], sys.argv[2]
+key = re.search(r'<apikey>([^<]+)', open('/home/matt/docker/syncthing/config/config.xml').read()).group(1)
+def api(method, path, body=None):
+    r = urllib.request.Request('http://127.0.0.1:8384' + path, method=method, headers={'X-API-Key': key, 'Content-Type': 'application/json'},
+                               data=json.dumps(body).encode() if body is not None else None)
+    out = urllib.request.urlopen(r).read(); return json.loads(out) if out else None
+api('PUT', f'/rest/config/devices/{dev}', {'deviceID': dev, 'name': name, 'addresses': ['dynamic'], 'autoAcceptFolders': False})
+for f in ('mom-desktop', 'mom-documents', 'mom-downloads', 'mom-music'):
+    cfg = api('GET', f'/rest/config/folders/{f}')
+    if dev not in [d['deviceID'] for d in cfg['devices']]:
+        cfg['devices'].append({'deviceID': dev}); api('PUT', f'/rest/config/folders/{f}', cfg)
+    print(f, 'shared with', name)
