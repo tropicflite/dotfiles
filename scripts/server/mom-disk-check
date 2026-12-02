@@ -16,6 +16,10 @@
 # a host hasn't been reached for UNREACHABLE_DAYS (that usually means Tailscale broke, not the disk).
 #
 # Dark cockpit: silent while healthy. Each problem alerts once, then reminds every REMIND_DAYS.
+#
+# Pause: if $STATE_DIR/paused exists (e.g. machines in storage until set up at her house), "unreachable" never
+# alerts and the last-seen clock is held at now, so removing the file doesn't fire an instant stale alert.
+# SMART is still checked whenever a host does answer. Pause: echo "reason" > $STATE_DIR/paused ; resume: rm it.
 
 HOSTS=(mom-aio mom-pc)     # add mom-laptop once installed
 ATTRS=(5 187 197 198)
@@ -27,6 +31,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
 log() { echo "[$(date -Iseconds)] $*"; }
 mkdir -p "$STATE_DIR"
 now=$(date +%s)
+PAUSED=""; [ -f "$STATE_DIR/paused" ] && PAUSED=$(head -c 200 "$STATE_DIR/paused")
 
 alert() {  # host key subject body
     local host=$1 key=$2 subject=$3 body=$4 f="$STATE_DIR/$1.alerted-$2" last
@@ -49,6 +54,10 @@ for host in "${HOSTS[@]}"; do
     out=$(ssh "${SSH_OPTS[@]}" "$host" 'for d in $(lsblk -dno NAME,TYPE,TRAN | awk "\$2==\"disk\" && \$3!=\"usb\" {print \$1}"); do
             echo "### $d $(lsblk -dno MODEL,SERIAL /dev/$d)"; sudo -n smartctl -H -A /dev/$d; done' 2>&1)
     if ! grep -q '^### ' <<<"$out"; then
+        if [ -n "$PAUSED" ]; then
+            echo "$now" > "$seen_f"
+            log "$host: not reachable; unreachable alerts paused ($PAUSED)"; continue
+        fi
         last=$(cat "$seen_f" 2>/dev/null || echo "$now")
         [ -f "$seen_f" ] || echo "$now" > "$seen_f"
         days=$(( (now - last) / 86400 ))
