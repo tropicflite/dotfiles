@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# mom-arrival-watch — one-shot reminder: tell Matt when mom-pc or mom-aio comes online away from home
+# (i.e. set up at Deanna's in New York), so he removes the mom-disk-check pause file.
+#
+# "Away" = Tailscale says Online and the peer is not on the home LAN (192.168.50.0/24). Two consecutive
+# runs are required, so a brief relayed connection at home doesn't trigger it. The alert carries the
+# peer's DERP region (home is "tor"; New York usually shows "nyc") and endpoint so Matt can judge.
+#
+# Dark cockpit: silent until then. Reminds every REMIND_DAYS while the pause file still exists.
+# Retires itself once the pause file is gone; remove the cron line after that.
+
+HOSTS=(mom-pc mom-aio)
+HOME_LAN="192.168.50."
+HOME_RELAY="tor"
+REMIND_DAYS=3
+PAUSE_FILE="$HOME/.local/state/mom-disk-check/paused"
+STATE_DIR="$HOME/.local/state/mom-arrival-watch"
+
+log() { echo "[$(date -Iseconds)] $*"; }
+mkdir -p "$STATE_DIR"
+now=$(date +%s)
+
+if [ ! -f "$PAUSE_FILE" ]; then
+    exit 0   # nothing left to remind about
+fi
+
+status=$(tailscale status --json 2>/dev/null) || { log "tailscale status failed"; exit 0; }
+
+away=""
+for host in "${HOSTS[@]}"; do
+    read -r online curaddr relay < <(jq -r --arg h "$host" \
+        '.Peer[] | select(.HostName==$h) | "\(.Online) \(if .CurAddr=="" then "-" else .CurAddr end) \(.Relay)"' <<<"$status")
+    strike_f="$STATE_DIR/$host.strike"
+    if [ "$online" = "true" ] && [[ "$curaddr" != "$HOME_LAN"* ]]; then
+        if [ -f "$strike_f" ]; then
+            away+="$host: online, endpoint ${curaddr/#-/relayed (no direct path)}, DERP region $relay"
+            [ "$relay" != "$HOME_RELAY" ] && away+=" (not home's $HOME_RELAY)"
+            away+=$'\n'
+        else
+            echo "$now" > "$strike_f"; log "$host: online away from home LAN ($curaddr, $relay), strike 1"
+        fi
+    else
+        rm -f "$strike_f"
+    fi
+done
+
+[ -z "$away" ] && exit 0
+
+alerted_f="$STATE_DIR/alerted"
+if [ -f "$alerted_f" ] && [ $(( (now - $(cat "$alerted_f")) / 86400 )) -lt "$REMIND_DAYS" ]; then
+    exit 0
+fi
+
+subject="Mom's machines are online away from home: remove mom-disk-check pause"
+body="${away}
+They look set up at Deanna's. Turn mom-disk-check's unreachable alerts back on:
+  rm $PAUSE_FILE
+This reminder stops once that file is gone. Then remove the mom-arrival-watch cron line."
+log "alerting: ${away//$'\n'/; }"
+printf 'Subject: %s\nTo: alerts@wayoffcourse.ca\nFrom: matt@wayoffcourse.ca\n\n%s\n' "$subject" "$body" | \
+    NTFY_PRIORITY=default NTFY_TAGS=house NTFY_BODY="$body" BYPASS_DIGEST=1 /usr/local/bin/send-mail \
+    && echo "$now" > "$alerted_f" || log "WARNING: send-mail failed"
