@@ -24,7 +24,7 @@
 
 | Hostname | OS | Notes |
 |----------|----|-------|
-| laptop | MX Linux 25.1 | Being retired → Mom (Mint), 2026-11-30; i3 + Kitty; SysVinit |
+| laptop | MX Linux 25.1 | Stays Matt's (Mom declined it, 2026-12-01); `wl` blacklisted, Wi-Fi needs a USB T3U; i3 + Kitty; SysVinit |
 | mini | MX Linux 25.1 | **Reference machine** (from 2026-11-30); No AVX, SysVinit, Bay Trail; i3 + Kitty |
 | desktop | Ubuntu 24.04 (WSL2) | Port 22; Windows host handles Tailscale |
 | server | Debian 13 trixie | Port 28901; Docker host |
