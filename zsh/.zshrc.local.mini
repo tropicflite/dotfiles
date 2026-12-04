@@ -19,6 +19,17 @@ alias tpon='xinput enable "Synaptics s3203" && echo "Touchpad enabled"'
 alias tson='sudo service tailscaled start && sudo tailscale up'
 alias tsoff='sudo tailscale down && sudo service tailscaled stop'
 
+# Exit node: route all traffic through server (ProtonVPN). matt is the Tailscale
+# operator here, so no sudo. On hotel Wi-Fi, clear the captive portal first.
+alias enon='tailscale set --exit-node=server && enstatus'
+alias enoff='tailscale set --exit-node= && enstatus'
+enstatus() {
+    tailscale status --json 2>/dev/null | jq -r '.ExitNodeStatus as $e
+        | if $e == null then "Exit node: off"
+          else "Exit node: on via " + ([.Peer[] | select(.ID == $e.ID) | .HostName][0] // "unknown")
+               + (if $e.Online then "" else " (OFFLINE: no internet until enoff)" end) end'
+}
+
 # ProtonVPN: works over SSH by borrowing the session bus from i3 when
 # DBUS_SESSION_BUS_ADDRESS isn't set (SysVinit doesn't inherit it into SSH)
 protonvpn() {
