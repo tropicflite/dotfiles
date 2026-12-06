@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# scan — scan a document with a USB SANE scanner (Mom's Canon MX330, pixma
+# backend) and send it to the server's Paperless inbox as ONE PDF.
+#
+#   scan [title]            feeder (ADF): every sheet in the feeder → one PDF
+#   scan flat [title]       glass: asks "another page?" after each page
+#   scan duplex [title]     feeder, two passes: fronts, flip stack, backs;
+#                           pages interleaved, blank backs dropped
+#
+#   options (before or after the mode):  --color   colour (default: grey)
+#                                        --legal   8.5x14 (default: letter)
+#                                        --dpi N   (default 300)
+#
+# One run = one Paperless document; the title becomes its filename/title
+# (default "Scan YYYY-MM-DD HHMMSS"). Pages are scanned to lossless PNG, then
+# combined with Pillow (JPEG inside the PDF) — no extra packages needed.
+# If the upload fails the PDF is kept in ~/Scans and the path is printed.
+# Lives in scripts/mini; scripts/laptop/scan is a symlink to this file.
+set -euo pipefail
+
+INBOX='/mnt/data/my stuff/Paperless inbox'
+mode=adf color=0 legal=0 dpi=300 title=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    flat|flatbed|glass) mode=flat ;;
+    duplex|double)      mode=duplex ;;
+    adf|feeder)         mode=adf ;;
+    --color|--colour|-c) color=1 ;;
+    --legal)            legal=1 ;;
+    --dpi)              dpi="$2"; shift ;;
+    -h|--help)          sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*)                 echo "scan: unknown option $1" >&2; exit 2 ;;
+    *)                  title="${title:+$title }$1" ;;
+  esac
+  shift
+done
+
+title=${title:-"Scan $(date +%F\ %H%M%S)"}
+title=${title//\//-}                      # no slashes in a filename
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/scan.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+echo "Looking for the scanner…"
+devs=${SCAN_DEVICE:-}   # override, e.g. SCAN_DEVICE=test for SANE's fake scanner
+[ -n "$devs" ] || devs=$(timeout 60 scanimage -f '%d%n' 2>/dev/null || true)
+dev=$(grep -m1 -i '^pixma' <<<"$devs" || grep -m1 -v '^v4l' <<<"$devs" || true)
+if [ -z "$dev" ]; then
+  echo "scan: no scanner found. Is it plugged in and switched on? (try: scanimage -L)" >&2
+  exit 1
+fi
+
+# Source names differ between backends/models; pick from what the device offers.
+opts=$(timeout 60 scanimage -d "$dev" -A 2>/dev/null || true)
+pick_source() {   # $1 = regex to match in the --source list
+  grep -m1 -- '--source' <<<"$opts" | sed 's/.*--source *//; s/ *\[.*//' \
+    | tr '|' '\n' | grep -m1 -iE "$1" || true
+}
+src_flat=$(pick_source 'flatbed|platen')
+src_adf=$(pick_source 'feeder|adf')
+src_adf=${src_adf:-"Automatic Document Feeder"}
+src_flat=${src_flat:-Flatbed}
+
+height=279.4; [ "$legal" = 1 ] && height=355.6
+scanmode=Gray; [ "$color" = 1 ] && scanmode=Color
+common=(-d "$dev" --format=png --resolution "$dpi" --mode "$scanmode" -l 0 -t 0 -x 215.9 -y "$height")
+
+# Scan everything in the feeder into $1/p%03d.png; echo the page count.
+feed() {
+  local dir=$1 rc=0
+  mkdir -p "$dir"
+  scanimage "${common[@]}" --source "$src_adf" --batch="$dir/p%03d.png" >&2 || rc=$?
+  local n; n=$(find "$dir" -name 'p*.png' -size +0 | wc -l)
+  # scanimage exits non-zero (7 = feeder empty) at the end of a batch; that's
+  # normal as long as at least one page came through.
+  if [ "$n" -eq 0 ]; then
+    echo "scan: no pages came through the feeder (scanimage exit $rc). Paper loaded face-up?" >&2
+    return 1
+  fi
+  echo "$n"
+}
+
+pages=()
+case "$mode" in
+  adf)
+    echo "Scanning the feeder ($scanmode, ${dpi} dpi)…"
+    n=$(feed "$work/a")
+    for f in "$work"/a/p*.png; do [ -s "$f" ] && pages+=("$f"); done
+    ;;
+  flat)
+    i=1
+    while :; do
+      echo "Scanning page $i from the glass…"
+      scanimage "${common[@]}" --source "$src_flat" -o "$work/f$(printf %03d $i).png"
+      pages+=("$work/f$(printf %03d $i).png")
+      read -r -p "Another page? Put it on the glass and press y, or Enter to finish: " ans
+      [[ "$ans" =~ ^[yY] ]] || break
+      i=$((i + 1))
+    done
+    ;;
+  duplex)
+    echo "Pass 1: scanning the FRONTS from the feeder…"
+    nf=$(feed "$work/front")
+    echo
+    echo "$nf fronts done. Take the stack from the output tray, flip it over"
+    echo "(don't reorder it) so the backs face up, and put it back in the feeder."
+    read -r -p "Press Enter when ready… " _
+    echo "Pass 2: scanning the BACKS…"
+    nb=$(feed "$work/back")
+    if [ "$nb" -ne "$nf" ]; then
+      echo "scan: $nf fronts but $nb backs — a sheet was missed or doubled." >&2
+      echo "Nothing was uploaded. Run the duplex scan again." >&2
+      exit 1
+    fi
+    mapfile -t F < <(ls "$work"/front/p*.png)
+    mapfile -t B < <(ls "$work"/back/p*.png)
+    # Flipping the stack reverses it: back of sheet 1 is the LAST back scanned.
+    for ((k = 0; k < nf; k++)); do
+      pages+=("${F[k]}" "${B[nf - 1 - k]}")
+    done
+    ;;
+esac
+
+[ ${#pages[@]} -gt 0 ] || { echo "scan: nothing scanned." >&2; exit 1; }
+
+mkdir -p "$HOME/Scans"
+out="$HOME/Scans/$title.pdf"
+DROP_BLANK=$([ "$mode" = duplex ] && echo 1 || echo 0) \
+python3 -I - "$out" "$dpi" "${pages[@]}" <<'PY'
+import os, sys
+from PIL import Image, ImageOps
+out, dpi, files = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
+drop_blank = os.environ.get("DROP_BLANK") == "1"
+imgs, dropped = [], []
+for i, f in enumerate(files):
+    im = Image.open(f)
+    im = im.convert("RGB") if im.mode not in ("L", "RGB") else im
+    if drop_blank and i % 2 == 1:            # only backs can be dropped
+        g = ImageOps.grayscale(im)
+        w, h = g.size                         # ignore a 4% border (edge shadows)
+        g = g.crop((int(w*.04), int(h*.04), int(w*.96), int(h*.96)))
+        hist = g.histogram()
+        dark = sum(hist[:160]) / (g.size[0] * g.size[1])
+        if dark < 0.002:
+            dropped.append(i + 1); continue
+    imgs.append(im)
+imgs[0].save(out, "PDF", save_all=True, append_images=imgs[1:],
+             resolution=dpi, quality=80)
+print(f"{len(imgs)} page(s) in the PDF" +
+      (f"; dropped blank back(s): page {', '.join(map(str, dropped))} of the interleaved set" if dropped else ""))
+PY
+
+size=$(du -h "$out" | cut -f1)
+echo "Sending \"$title.pdf\" ($size) to Paperless…"
+if rsync -s --chmod=F664 "$out" "server:$INBOX/"; then
+  rm -f "$out"
+  echo "Done. It'll appear in Paperless in a minute or two."
+else
+  echo "scan: upload failed — the PDF is kept at: $out" >&2
+  echo "Send it later with: rsync -s \"$out\" \"server:$INBOX/\"" >&2
+  exit 1
+fi
