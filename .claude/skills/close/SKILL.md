@@ -15,7 +15,7 @@ description: >-
 # Session close
 
 Land everything this session learned into the memory system at
-`/home/matt/.claude/projects/-home-matt/memory/`, make sure nothing's left
+`/home/matt/.claude/projects/-home-matt-server/memory/`, make sure nothing's left
 half-done across the repos touched, and debrief honestly. There's no MCP
 memory server here — memory is plain markdown files plus `MEMORY.md` as the
 index, edited as plain files. There's also no wiki, no task
@@ -37,7 +37,7 @@ Build a concrete inventory before writing anything:
   actually touched this session (typically `~/dotfiles`, sometimes `~/docker`
   — check both if unsure rather than assuming). Note anything staged,
   committed-but-unpushed, or dirty.
-- `ls -lat ~/.claude/projects/-home-matt/memory/*.md | head` as a rough
+- `ls -lat ~/.claude/projects/-home-matt-server/memory/*.md | head` as a rough
   cross-check against what you think you wrote/edited — catches a memory
   write that silently failed or landed somewhere unexpected.
 

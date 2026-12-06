@@ -103,7 +103,7 @@ log "ntfy (auth.db - users/passwords; found unbacked-up in 2026-07-02 rebuild.md
 sync_path "$DOCKER/ntfy/data" ntfy
 
 log "claude memory (institutional memory notes, no git/other backup; found unbacked-up 2026-07-10)..."
-sync_path /home/matt/.claude/projects/-home-matt/memory claude-memory
+sync_path /home/matt/.claude/projects/-home-matt-server/memory claude-memory
 
 log "radicale collections (contacts + calendar data; users htpasswd covered separately by secrets-backup, found unbacked-up 2026-07-22)..."
 sync_path /mnt/data/radicale/collections radicale-collections
