@@ -13,7 +13,7 @@
 #
 # One run = one Paperless document; the title becomes its filename/title
 # (default "Scan YYYY-MM-DD HHMMSS"). Pages are scanned to lossless PNG, then
-# combined with Pillow (JPEG inside the PDF) — no extra packages needed.
+# combined with Pillow (JPEG q92 inside the PDF) — no extra packages needed.
 # If the upload fails the PDF is kept in ~/Scans and the path is printed.
 # Lives in scripts/mini; scripts/laptop/scan is a symlink to this file.
 set -euo pipefail
@@ -146,7 +146,7 @@ for i, f in enumerate(files):
             dropped.append(i + 1); continue
     imgs.append(im)
 imgs[0].save(out, "PDF", save_all=True, append_images=imgs[1:],
-             resolution=dpi, quality=80)
+             resolution=dpi, quality=92)
 print(f"{len(imgs)} page(s) in the PDF" +
       (f"; dropped blank back(s): page {', '.join(map(str, dropped))} of the interleaved set" if dropped else ""))
 PY
