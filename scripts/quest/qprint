@@ -1,0 +1,52 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# qprint — print a file from the Quest on the home Brother, via the server's
+# CUPS queue over SSH. Works anywhere the Quest has Tailscale.
+#
+#   qprint                print the newest PDF/image/text file in Download
+#   qprint FILE           print FILE
+#   qprint -2 [FILE]      double-sided (long edge)
+#   qprint -n 3 [FILE]    3 copies
+#   qprint -o OPT [FILE]  any other lp option, passed through (e.g. -o page-ranges=1-2)
+#
+# The file is streamed straight into `lp` on the server (no temp copy is left
+# there); CUPS on the server does the PDF/image → printer conversion.
+set -euo pipefail
+
+SRC=/sdcard/Download
+DEST=server   # ssh alias from dotfiles ssh/config
+lpargs=()
+
+while (( $# )); do
+  case "$1" in
+    -2)        lpargs+=(-o sides=two-sided-long-edge); shift ;;
+    -n|-o|-P)  (( $# >= 2 )) || { echo "qprint: $1 needs a value" >&2; exit 2; }
+               lpargs+=("$1" "$2"); shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --)        shift; break ;;
+    -*)        echo "qprint: unknown option $1 (try -h)" >&2; exit 2 ;;
+    *)         break ;;
+  esac
+done
+
+if (( $# > 1 )); then
+  echo "qprint: one file at a time" >&2; exit 2
+elif (( $# == 1 )); then
+  file=$1
+else
+  if ! ls "$SRC" >/dev/null 2>&1; then
+    echo "Can't read $SRC — run termux-setup-storage once and allow access." >&2
+    exit 1
+  fi
+  newest=$(ls -t "$SRC" | grep -iE '\.(pdf|jpe?g|png|gif|txt)$' | head -n 1 || true)
+  [[ -n $newest ]] || { echo "No PDF/image/text files in $SRC" >&2; exit 1; }
+  file=$SRC/$newest
+fi
+
+[[ -f $file && -r $file ]] || { echo "qprint: can't read $file" >&2; exit 1; }
+
+name=$(basename "$file")
+echo "printing: $name${lpargs:+  (${lpargs[*]})}"
+
+# One SSH round-trip: the file goes over stdin, lp prints the job id.
+remote=$(printf '%q ' lp -t "$name" "${lpargs[@]}" -)
+ssh "$DEST" "$remote" < "$file"
