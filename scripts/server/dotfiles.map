@@ -85,6 +85,7 @@ copy     dotfiles  server-configs/nut/nut-server.service.d/tailscale.conf  /etc/
 
 # --- other daemon config ---
 copy-secret dotfiles  server-configs/msmtprc                    /etc/msmtprc
+copy     dotfiles  server-configs/journald/10-size.conf         /etc/systemd/journald.conf.d/10-size.conf
 # /etc/wireguard/wg0.conf itself is no longer independently tracked (added
 # 2026-07-26): it's a generated copy of whichever /etc/wireguard/profiles/
 # wg0-*.conf is currently active, written by wg-switch.sh. Tracking its

@@ -20,3 +20,5 @@ MAILTO=""
 */15 * * * * /usr/local/bin/alert-digest-flush >> /var/log/alert-digest.log 2>&1
 15 8 * * * /usr/local/bin/fleet-update-digest >> /var/log/fleet-update-digest.log 2>&1
 0 7 * * * /usr/local/bin/arr-pipeline-check.sh >> /var/log/arr-pipeline-check.log 2>&1
+# Monthly: delete superseded Docker images + build cache older than 7 days (keeps a week of rollback). Added 2026-12-07.
+0 5 1 * * { date; docker image prune -f --filter until=168h | tail -1; docker builder prune -f --filter until=168h | tail -1; } >> /var/log/docker-prune.log 2>&1
