@@ -19,6 +19,10 @@ alias tpon='xinput enable "Synaptics s3203" && echo "Touchpad enabled"'
 alias tson='sudo service tailscaled start && sudo tailscale up'
 alias tsoff='sudo tailscale down && sudo service tailscaled stop'
 
+# Bluetooth (SysVinit): persistent across reboots (rfkill + boot-time service)
+alias bton='sudo update-rc.d bluetooth enable >/dev/null 2>&1; sudo rfkill unblock bluetooth && sudo service bluetooth start && sleep 1 && bluetoothctl power on >/dev/null && echo "Bluetooth on"'
+alias btoff='bluetoothctl power off >/dev/null 2>&1; sudo rfkill block bluetooth; sudo service bluetooth stop; sudo update-rc.d bluetooth disable >/dev/null 2>&1; echo "Bluetooth off"'
+
 # Exit node: route all traffic through server (ProtonVPN). matt is the Tailscale
 # operator here, so no sudo. On hotel Wi-Fi, clear the captive portal first.
 alias enon='tailscale set --exit-node=server && enstatus'
