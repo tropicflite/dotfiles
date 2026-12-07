@@ -4,6 +4,7 @@
 #
 #   scan [title]            feeder (ADF): every sheet in the feeder → one PDF
 #   scan flat [title]       glass: asks "another page?" after each page
+#                           (keyboard, or the scanner's COLOR = next / BLACK = done)
 #   scan duplex [title]     feeder, two passes: fronts, flip stack, backs;
 #                           pages interleaved, blank backs dropped
 #
@@ -89,14 +90,48 @@ case "$mode" in
     for f in "$work"/a/p*.png; do [ -s "$f" ] && pages+=("$f"); done
     ;;
   flat)
-    i=1
+    # If the scanner reports its front-panel buttons (MX330 does; SANE's test
+    # backend doesn't), "another page?" also takes COLOR (= scan next page) or
+    # BLACK (= finish) on the scanner, as well as the keyboard.
+    btn=0; grep -q -- '--button-controlled' <<<"$opts" && btn=1
+    glass() { scanimage "${common[@]}" --source "$src_flat" "$@"; }
+    i=1; f="$work/f001.png"
+    echo "Scanning page 1 from the glass…"
+    glass -o "$f"; pages+=("$f")
     while :; do
-      echo "Scanning page $i from the glass…"
-      scanimage "${common[@]}" --source "$src_flat" -o "$work/f$(printf %03d $i).png"
-      pages+=("$work/f$(printf %03d $i).png")
-      read -r -p "Another page? Put it on the glass and press y, or Enter to finish: " ans
-      [[ "$ans" =~ ^[yY] ]] || break
-      i=$((i + 1))
+      i=$((i + 1)); f="$work/f$(printf %03d $i).png"
+      if [ "$btn" = 1 ]; then
+        echo "Another page? Put it on the glass, then press COLOR on the scanner (or y + Enter here)."
+        echo "To finish: press BLACK on the scanner, or just Enter here."
+        # Run scanimage itself in the background (not via glass()), so $! is
+        # scanimage and the kill below really releases the scanner.
+        scanimage "${common[@]}" --source "$src_flat" --button-controlled=yes \
+          -o "$f" </dev/null 2>/dev/null &
+        pid=$! ans="" key=0
+        while kill -0 "$pid" 2>/dev/null; do
+          if read -r -t 0.5 ans; then key=1; break; fi
+        done
+        if [ "$key" = 1 ]; then          # keyboard won: stop the button wait
+          kill "$pid" 2>/dev/null || true
+          for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.3; done
+          kill -9 "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          rm -f "$f" "$f.part"
+          [[ "$ans" =~ ^[yY] ]] || break
+          echo "Scanning page $i from the glass…"
+          glass -o "$f"
+        else                              # scanner button: COLOR scanned, BLACK cancelled
+          wait "$pid" 2>/dev/null || true
+          [ -s "$f" ] || { rm -f "$f" "$f.part"; break; }
+          echo "Page $i scanned (COLOR button)."
+        fi
+      else
+        read -r -p "Another page? Put it on the glass and press y, or Enter to finish: " ans
+        [[ "$ans" =~ ^[yY] ]] || break
+        echo "Scanning page $i from the glass…"
+        glass -o "$f"
+      fi
+      pages+=("$f")
     done
     ;;
   duplex)
