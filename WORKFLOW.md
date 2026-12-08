@@ -66,6 +66,7 @@ These are not tracked by apt and must be handled separately in the init script:
 - **fastfetch** (Ubuntu/desktop) — PPA: `sudo add-apt-repository ppa:zhangsongcui3371/fastfetch`
 - **Kitty** (laptop/mini) — downloaded from GitHub releases
 - **rofimoji** (laptop/mini) — `pip3 install rofimoji`; emoji picker bound to `$mod+period` in i3
+- **Moonlight** (laptop/mini) — Flatpak: `sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && sudo flatpak install -y flathub com.moonlight_stream.Moonlight`; updated by `sauu`. **mini only:** the Flatpak runtime ships just `iHD` (Broadwell+), which fails on Bay Trail, so point it at the host's i965 driver for HW decode: `sudo flatpak override com.moonlight_stream.Moonlight --env=LIBVA_DRIVERS_PATH=/run/host/usr/lib/x86_64-linux-gnu/dri --env=LIBVA_DRIVER_NAME=i965` (needs host `i965-va-driver`)
 - **NVM** (desktop only) — `curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh | bash`; loaded via `.zshrc.local.desktop`
 
 ## Tailscale Serve Rules

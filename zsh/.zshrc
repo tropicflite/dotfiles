@@ -307,9 +307,16 @@ build_prompt() {
 # this file (before it's needed by the SSH_CHAIN seed block and others).
 [ -f ~/.zshrc.local.$_MACHINE ] && source ~/.zshrc.local.$_MACHINE
 
-# Full system update: update, upgrade, autoremove, then report any held packages.
+# Moonlight game-streaming client (Flatpak, laptop/mini) → Sunshine on desktop
+[[ -x /var/lib/flatpak/exports/bin/com.moonlight_stream.Moonlight ]] && \
+  alias moonlight='flatpak run com.moonlight_stream.Moonlight'
+
+# Full system update: update, upgrade, autoremove, flatpak update, then report any held packages.
 sauu() {
   sudo apt update && sudo apt upgrade -y && sudo apt autoremove -y
+  # Flatpak apps (e.g. Moonlight on laptop/mini) aren't covered by apt or unattended-upgrades
+  (( $+commands[flatpak] )) && [[ -n "$(flatpak list --app --columns=application 2>/dev/null)" ]] && \
+    sudo flatpak update -y --noninteractive
   local held=$(apt-mark showhold)
   [[ -n "$held" ]] && echo "\n⚠ Held packages:\n$held"
 }
