@@ -55,7 +55,8 @@ def battery_text():
     rate = abs(int(rate)) if rate else 0
     pct = min(100, round(now * 100 / full)) if full else 0
 
-    label = {"Charging": "CHR", "Discharging": "BAT", "Full": "FULL"}.get(status, status.upper()[:4])
+    label = {"Charging": "CHR", "Discharging": "BAT", "Full": "FULL",
+             "Not charging": "AC"}.get(status, status.upper()[:4])  # AC = on charger, battery held (e.g. Dell + non-Dell brick)
     if status == "Full" or (status == "Not charging" and pct >= 99):
         ema = None
         return f"FULL {pct}%"
