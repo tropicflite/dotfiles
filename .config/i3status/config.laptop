@@ -18,6 +18,11 @@ wireless wlan0 {
 
 battery all {
         format = "%status %percentage %remaining"
+        # % of current full charge, not of the original design capacity
+        last_full_capacity = true
+        integer_battery_capacity = true
+        # %remaining: time to empty on battery / time to full when charging (blank when FULL)
+        hide_seconds = true
 }
 
 volume master {
