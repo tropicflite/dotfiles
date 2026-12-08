@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""i3status-smooth — steady battery time-remaining for i3bar.
+
+i3status computes %remaining from the instantaneous current draw, so it jumps
+every refresh (CPU bursts, Wi-Fi, screen). This filter sits between i3status
+and i3bar and rewrites only the battery block's text, using an exponential
+moving average of the draw (~3 min time constant), reset whenever the charger
+is plugged/unplugged, and rounded to 5 minutes. All other blocks (and the
+battery block's colours) pass through untouched; on any error the original
+line is passed through, so the bar never breaks.
+
+i3 config:      status_command i3status | $HOME/bin/i3status-smooth
+i3status config: general { output_format = "i3bar" }  (auto-detect fails behind a pipe)
+"""
+import glob
+import json
+import math
+import sys
+import time
+
+TAU = 180.0        # seconds; EMA time constant
+ROUND_MIN = 5      # display granularity in minutes
+
+ema = None
+ema_status = None
+last_t = None
+
+
+def battery_dir():
+    dirs = sorted(glob.glob("/sys/class/power_supply/BAT*"))
+    return dirs[0] if dirs else None
+
+
+def read(d, name):
+    try:
+        with open(f"{d}/{name}") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def battery_text():
+    global ema, ema_status, last_t
+    d = battery_dir()
+    if not d:
+        return None
+    status = read(d, "status") or "Unknown"
+    # charge_* (µAh) + current_now (µA), or energy_* (µWh) + power_now (µW)
+    now = read(d, "charge_now") or read(d, "energy_now")
+    full = read(d, "charge_full") or read(d, "energy_full")
+    rate = read(d, "current_now") or read(d, "power_now")
+    if now is None or full is None:
+        return None
+    now, full = int(now), int(full)
+    rate = abs(int(rate)) if rate else 0
+    pct = min(100, round(now * 100 / full)) if full else 0
+
+    label = {"Charging": "CHR", "Discharging": "BAT", "Full": "FULL"}.get(status, status.upper()[:4])
+    if status == "Full" or (status == "Not charging" and pct >= 99):
+        ema = None
+        return f"FULL {pct}%"
+
+    t = time.monotonic()
+    if status != ema_status or ema is None:
+        ema, ema_status = (float(rate) if rate else None), status
+    elif rate:
+        alpha = 1 - math.exp(-(t - last_t) / TAU)
+        ema += alpha * (rate - ema)
+    last_t = t
+
+    if not ema or status not in ("Charging", "Discharging"):
+        return f"{label} {pct}%"
+    left = now if status == "Discharging" else max(0, full - now)
+    minutes = left / ema * 60
+    minutes = int(ROUND_MIN * round(minutes / ROUND_MIN))
+    return f"{label} {pct}% {minutes // 60}:{minutes % 60:02d}"
+
+
+def main():
+    # i3bar protocol: header line, then "[", then one JSON array per line
+    # (every line after the first prefixed with ",").
+    for _ in range(2):
+        line = sys.stdin.readline()
+        if not line:
+            return
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    for line in sys.stdin:
+        prefix, body = ("," , line[1:]) if line.startswith(",") else ("", line)
+        try:
+            blocks = json.loads(body)
+            for b in blocks:
+                if b.get("name") == "battery":
+                    text = battery_text()
+                    if text:
+                        b["full_text"] = text
+            line = prefix + json.dumps(blocks, ensure_ascii=False) + "\n"
+        except Exception:
+            pass  # pass the original line through untouched
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass

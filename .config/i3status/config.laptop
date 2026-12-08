@@ -4,6 +4,8 @@
 general {
         colors = true
         interval = 5
+        # explicit: auto-detect fails when piped through i3status-smooth
+        output_format = "i3bar"
 }
 
 order += "wireless wlan0"
