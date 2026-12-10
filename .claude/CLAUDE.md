@@ -33,8 +33,8 @@
 
 # Stack
 
-28 Docker containers including Jellyfin, Sonarr, Radarr, Prowlarr, qBittorrent,
-Pi-hole, Immich, Homepage, Uptime Kuma. Most services are exposed via tsdproxy
+34 Docker containers including Jellyfin, Sonarr, Radarr, Prowlarr, qBittorrent,
+Pi-hole, Immich, Paperless, Syncthing, Homepage, Uptime Kuma. Most services are exposed via tsdproxy
 on per-service Tailscale hostnames; Tailscale Serve is only used directly for
 Homepage (root domain, :443) and the Drive Temps API (:7777). ProtonVPN via
 wg0.service, split tunneling with 100.64.0.0/10 excluded.

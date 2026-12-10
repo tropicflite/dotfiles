@@ -108,6 +108,10 @@ sync_path /home/matt/.claude/projects/-home-matt-server/memory claude-memory
 log "radicale collections (contacts + calendar data; users htpasswd covered separately by secrets-backup, found unbacked-up 2026-07-22)..."
 sync_path /mnt/data/radicale/collections radicale-collections
 
+log "paperless (data = sqlite db + search index, media = originals/archive/thumbs; added 2026-12-10 - was B2-only until then)..."
+sync_path "$DOCKER/paperless/data"  paperless-data
+sync_path "$DOCKER/paperless/media" paperless-media
+
 log "syncthing config (device key - losing it means re-pairing every peer; index-v2 db is rebuildable, skipped as it's live sqlite) + synced data (added 2026-10-01)..."
 sync_path "$DOCKER/syncthing/config" syncthing-config --exclude=index-v2/ --exclude=syncthing.lock
 # All Syncthing folders live in "my stuff" since 2026-10-27 (was /mnt/data/syncthing -> syncthing-data, old backup dir removed 2026-11-22)
