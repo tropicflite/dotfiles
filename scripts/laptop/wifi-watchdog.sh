@@ -65,6 +65,13 @@
 LOG_TAG="wifi-watchdog"
 WIFI_CONN="NachoWiFi"
 WIFI_IFACE="wlan0"
+
+# NetworkManager restart that works on both init systems: plain Debian (systemd, laptop since
+# 2026-12-11) names the unit NetworkManager; MX/SysVinit uses the network-manager init script.
+restart_nm() {
+    if [ -d /run/systemd/system ]; then systemctl restart NetworkManager &>/dev/null
+    else service network-manager restart &>/dev/null; fi
+}
 TS_PEER="100.65.250.53"  # server
 PING_TIMEOUT=5
 GW_STATE_FILE="/var/tmp/wifi-watchdog.gwfails"
@@ -153,7 +160,7 @@ if assoc_ok; then
         nmcli radio wifi on
     elif [ "$soft_fails" -eq 60 ] || { [ "$soft_fails" -gt 60 ] && [ $((soft_fails % 60)) -eq 0 ]; }; then
         logger -t "$LOG_TAG" "Restarting NetworkManager (sustained transient-ICMP state)"
-        service network-manager restart &>/dev/null
+        restart_nm
         sleep 5
         nmcli connection up "$WIFI_CONN" &>/dev/null
     fi
@@ -178,7 +185,7 @@ elif [ "$gw_fails" -eq 5 ]; then
     nmcli radio wifi on
 elif [ "$gw_fails" -eq 8 ] || { [ "$gw_fails" -gt 8 ] && [ $((gw_fails % 8)) -eq 0 ]; }; then
     logger -t "$LOG_TAG" "Restarting NetworkManager"
-    service network-manager restart &>/dev/null
+    restart_nm
     sleep 5
     nmcli connection up "$WIFI_CONN" &>/dev/null
 fi
