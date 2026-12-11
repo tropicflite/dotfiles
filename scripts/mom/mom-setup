@@ -17,7 +17,8 @@
 #   --hostname NAME   required (mom-pc | mom-aio | mom-laptop)
 #   --radeon-pin      GRUB: radeon.cik_support=1 amdgpu.cik_support=0 (AIO: Kabini blacks out on amdgpu)
 #   --blacklist-wl    blacklist Broadcom wl (laptop; Wi-Fi is the TP-Link T3U, mainline rtw88)
-#   --ignore-wifi-driver DRV  NetworkManager leaves that built-in Wi-Fi alone so the USB T3U is used
+#   --ignore-wifi-driver DRV  NetworkManager leaves that built-in Wi-Fi alone so a USB adapter is used
+#                     (re-running WITHOUT it un-ignores the built-in again; mom-aio dropped it 2026-12-11)
 #                     (AIO: ath9k, 2.4 GHz 5 MB/s vs T3U 55 MB/s on 5 GHz, tested 2026-12-01)
 #   --print-server    this machine has the Canon MX330 on USB: create its queue (Gutenprint) and share it on
 #                     the LAN + Tailscale (mom-pc)
@@ -148,6 +149,11 @@ if [ -n "$IGNORE_WIFI" ]; then
     con=$(nmcli -g GENERAL.CONNECTION dev show "$ign")
     nmcli dev disconnect "$ign" >/dev/null; nmcli con up "$con" ifname "$usb" >/dev/null && note "Wi-Fi moved $ign → $usb"
   fi
+elif [ -f /etc/NetworkManager/conf.d/zz-mom-no-internal-wifi.conf ]; then
+  # flag dropped (e.g. mom-aio back on its built-in ath9k after the T3U was returned, 2026-12-11): un-ignore it
+  rm -f /etc/NetworkManager/conf.d/zz-mom-no-internal-wifi.conf
+  systemctl reload NetworkManager
+  note "built-in Wi-Fi no longer ignored"
 fi
 
 # T3U (rtw88_8822bu) firmware hang under load ("failed to get tx report from firmware" → Wi-Fi dead until
