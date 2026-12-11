@@ -1,0 +1,287 @@
+#!/bin/bash
+# debian-bootstrap: back up an MX laptop/mini before a wipe, then rebuild it on plain Debian 13.
+#
+# Written 2026-12-11 from the laptop's MX → Debian conversion (see
+# docs/laptop-audit-2026-12-11.md and the conversion notes), so mini can follow
+# the same path with one command instead of three ad-hoc scripts.
+#
+# STANDALONE on purpose: `install` runs on a fresh Debian before ~/dotfiles exists, so
+# copy this file over with scp. Idempotent: every step is guarded, so re-running is safe.
+#
+#   1. On the OLD machine (MX), read-only apart from the output dir:
+#        debian-bootstrap backup            → ~/debian-bootstrap-backup-YYYYMMDD/ (chmod 700, holds keys)
+#      Then pull that dir to the server (e.g. ~/backups/) and fingerprint-check the SSH keys.
+#   2. Install Debian 13 netinst: hostname = laptop|mini, root password blank, user matt,
+#      software = only "SSH server" + "standard system utilities". Wired network.
+#   3. At the new machine's console (one line at a time):
+#        mkdir -p ~/.ssh
+#        wget -O ~/.ssh/authorized_keys http://192.168.50.34:8765/authorized_keys   (server serves it briefly)
+#        chmod 600 ~/.ssh/authorized_keys
+#        sudo -i ; echo "matt ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/matt-nopasswd ; chmod 440 ... ; visudo -c ; exit
+#   4. From the server: scp this script + the backup dir to the new machine's /tmp, then
+#        bash /tmp/debian-bootstrap install --backup /tmp/<backup-dir>
+#      Then reboot, reconnect over Tailscale, and check the desktop.
+#
+# Machine-specific bits: laptop = AMD (amdgpu, amd64-microcode); mini = Intel Bay Trail
+# (intel-microcode, i965 VA-API for Moonlight, no AVX).
+
+set -uo pipefail
+
+LOG_PREFIX="[debian-bootstrap]"
+say()  { printf '\n%s %s\n' "$LOG_PREFIX" "$*"; }
+warn() { printf '%s WARNING: %s\n' "$LOG_PREFIX" "$*" >&2; }
+die()  { printf '%s ERROR: %s\n' "$LOG_PREFIX" "$*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+# ---------------------------------------------------------------- backup (old machine)
+cmd_backup() {
+  local out
+  out="$HOME/debian-bootstrap-backup-$(date +%Y%m%d)"
+  mkdir -p "$out" && chmod 700 "$out"
+  say "Backing up to $out (contains private keys: keep it chmod 700)"
+
+  # Home: keys, history, screenshots, fonts, small app configs. Symlinks into dotfiles
+  # are archived as links and recreated by dotfiles-setup anyway.
+  local home_items=(.ssh .android .gnupg .zsh_history Pictures .config/solaar
+                    .local/share/fonts .xsessionrc)
+  local present=()
+  for i in "${home_items[@]}"; do [ -e "$HOME/$i" ] && present+=("$i"); done
+  tar czf "$out/home.tgz" -C "$HOME" "${present[@]}"
+
+  # Root: all of /etc (small) + Tailscale identity + root crontab.
+  sudo tar czf "$out/root.tgz" /etc /var/lib/tailscale /var/spool/cron/crontabs 2>/dev/null
+  sudo chown "$(id -u):$(id -g)" "$out/root.tgz"
+
+  {
+    echo "## host: $(hostname)  date: $(date -Is)"
+    echo "## apt-mark showmanual"; apt-mark showmanual
+    echo "## flatpak"; flatpak list --app --columns=application,version 2>/dev/null
+    echo "## flatpak overrides (Moonlight)"; sudo flatpak override --show com.moonlight_stream.Moonlight 2>/dev/null
+    echo "## pip --user"; pip list --user 2>/dev/null
+    echo "## crontab matt"; crontab -l 2>/dev/null
+    echo "## crontab root"; sudo crontab -l 2>/dev/null
+    echo "## printers"; lpstat -v 2>/dev/null
+    echo "## apt sources"; grep -rhv '^#' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | grep .
+  } > "$out/packages.txt"
+  chmod 600 "$out"/*
+
+  say "Done. Fingerprints to compare after copying the backup off this machine:"
+  ssh-keygen -lf "$HOME/.ssh/id_ed25519" 2>/dev/null | awk '{print "  user key:", $2}'
+  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print "  host key:", $2}'
+  ls -la "$out"
+}
+
+# ---------------------------------------------------------------- install (new Debian)
+APT_BASE=(
+  # firmware (non-free-firmware) — vendor-specific bits added below
+  firmware-misc-nonfree firmware-realtek firmware-atheros firmware-mediatek firmware-brcm80211
+  # X + i3 desktop (LightDM greeter, same as MX)
+  xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils x11-utils x11-xkb-utils xclip
+  lightdm lightdm-gtk-greeter i3-wm i3status i3lock xss-lock picom rofi dmenu dex
+  unclutter-xfixes flameshot scrot
+  network-manager network-manager-gnome lxpolkit dbus-x11
+  pipewire pipewire-pulse wireplumber pipewire-alsa pulseaudio-utils pavucontrol alsa-utils
+  fonts-dejavu fonts-noto-color-emoji fonts-font-awesome adwaita-icon-theme gnome-themes-extra
+  # power / lid / firewall / tailnet
+  brightnessctl acpid tlp ufw tailscale
+  # printing + scanning (scan needs python3-pil to build the PDF)
+  cups cups-filters printer-driver-gutenprint ipp-usb sane-utils python3-pil
+  # shell + tools (packages-pull adds the rest of the fleet list afterwards)
+  zsh zsh-syntax-highlighting git curl wget rsync tmux neovim ripgrep fd-find fzf bat btop
+  git-delta jq mpv zathura zathura-pdf-poppler ranger solaar nmap restic msmtp msmtp-mta
+  speedtest-cli p7zip-full unrar unzip cabextract libarchive-tools tree-sitter-cli npm
+  python3-pip pipx f3 adb flatpak unattended-upgrades apt-listchanges xdg-utils
+)
+
+restore_etc() {  # restore_etc <path relative to /etc in root.tgz> <dest> <mode>
+  local src="$R/etc/$1" dest="$2" mode="$3"
+  if [ -e "$src" ]; then
+    sudo install -D -m "$mode" "$src" "$dest" && echo "  restored $dest"
+  fi
+}
+
+cmd_install() {
+  local backup="" machine
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --backup) backup="${2:-}"; shift 2 ;;
+      -h|--help) usage 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+
+  machine=$(hostname -s)
+  case "$machine" in laptop|mini) ;; *) die "hostname is '$machine': this script is only for laptop or mini" ;; esac
+  grep -q '^ID=debian' /etc/os-release || die "not plain Debian (MX? run 'backup' there instead)"
+  [ "$(id -un)" = matt ] || die "run as matt (it uses sudo itself)"
+  sudo -n true 2>/dev/null || die "passwordless sudo not set up yet (step 3 in the header)"
+  [ -z "$backup" ] || [ -f "$backup/home.tgz" ] || die "no home.tgz in $backup"
+
+  local cpu; cpu=$(grep -m1 vendor_id /proc/cpuinfo | awk '{print $3}')
+  export DEBIAN_FRONTEND=noninteractive
+
+  # ---- 1. repositories
+  say "1/9 Repositories (contrib/non-free, Tailscale, Mozilla)"
+  grep -q contrib /etc/apt/sources.list || \
+    sudo sed -i 's/main non-free-firmware/main contrib non-free non-free-firmware/' /etc/apt/sources.list
+  if [ ! -f /etc/apt/sources.list.d/tailscale.list ]; then
+    sudo wget -qO /usr/share/keyrings/tailscale-archive-keyring.gpg https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+    sudo wget -qO /etc/apt/sources.list.d/tailscale.list https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list
+  fi
+  if [ ! -f /etc/apt/sources.list.d/mozilla.list ]; then
+    sudo install -d -m755 /etc/apt/keyrings
+    sudo wget -qO /etc/apt/keyrings/packages.mozilla.org.asc https://packages.mozilla.org/apt/repo-signing-key.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
+      | sudo tee /etc/apt/sources.list.d/mozilla.list >/dev/null
+    printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' | sudo tee /etc/apt/preferences.d/mozilla >/dev/null
+  fi
+
+  # ---- 2. packages
+  say "2/9 Packages (big download, ~20 min on the laptop)"
+  local extra=(firefox)
+  if [ "$cpu" = AuthenticAMD ]; then extra+=(amd64-microcode firmware-amd-graphics xserver-xorg-video-amdgpu)
+  else extra+=(intel-microcode i965-va-driver vainfo); fi   # mini: Bay Trail → i965 for Moonlight
+  sudo apt-get update -q || die "apt update failed"
+  sudo apt-get -y -q full-upgrade
+  sudo apt-get -y -q install --no-install-recommends "${APT_BASE[@]}" "${extra[@]}" || die "package install failed"
+
+  # ---- 3. restore identity + machine-local config from the backup
+  if [ -n "$backup" ]; then
+    say "3/9 Restoring from $backup"
+    R=$(mktemp -d) ; sudo tar xzf "$backup/root.tgz" -C "$R"
+    (cd "$HOME" && tar xzf "$backup/home.tgz" --exclude=.ssh/config --exclude=.ssh/authorized_keys)
+    chmod 700 "$HOME/.ssh"; [ -d "$HOME/.gnupg" ] && chmod 700 "$HOME/.gnupg"
+    [ -f "$HOME/.ssh/id_ed25519" ] && chmod 600 "$HOME/.ssh/id_ed25519"
+    # SSH host keys → the fleet's known_hosts keeps working
+    sudo cp -a "$R"/etc/ssh/ssh_host_* /etc/ssh/ && echo "  restored SSH host keys"
+    # Tailscale identity → same node, same 100.x IP, no re-login
+    if [ -f "$R/var/lib/tailscale/tailscaled.state" ]; then
+      sudo install -d -m700 /var/lib/tailscale
+      sudo install -m600 "$R/var/lib/tailscale/tailscaled.state" /var/lib/tailscale/ && echo "  restored Tailscale state"
+    fi
+    if [ -d "$R/etc/NetworkManager/system-connections" ]; then
+      sudo install -d -m700 /etc/NetworkManager/system-connections
+      sudo cp -a "$R"/etc/NetworkManager/system-connections/. /etc/NetworkManager/system-connections/ && echo "  restored Wi-Fi profiles"
+    fi
+    # Allowlist only: everything T3U/rtw88/dkms-related is deliberately NOT restored.
+    restore_etc acpi/events/lid                       /etc/acpi/events/lid 644
+    restore_etc acpi/actions/lid-handler.sh           /etc/acpi/actions/lid-handler.sh 755
+    restore_etc elogind/logind.conf.d/20-no-suspend.conf /etc/systemd/logind.conf.d/20-no-suspend.conf 644
+    restore_etc udev/rules.d/90-backlight.rules       /etc/udev/rules.d/90-backlight.rules 644
+    restore_etc udev/rules.d/99-ac-log.rules          /etc/udev/rules.d/99-ac-log.rules 644
+    restore_etc sysctl.d/60-udp-streaming.conf        /etc/sysctl.d/60-udp-streaming.conf 644
+    restore_etc modprobe.d/blacklist-broadcom-wl.conf /etc/modprobe.d/blacklist-broadcom-wl.conf 644
+    restore_etc modprobe.d/kvm.conf                   /etc/modprobe.d/kvm.conf 644
+    restore_etc default/keyboard                      /etc/default/keyboard 644
+    if [ -f "$R/var/spool/cron/crontabs/root" ]; then
+      sudo install -m600 "$R/var/spool/cron/crontabs/root" /var/spool/cron/crontabs/root && echo "  restored root crontab"
+    fi
+    if [ -f "$R/etc/cups/printers.conf" ]; then
+      sudo systemctl stop cups
+      sudo install -m600 -o root -g lp "$R/etc/cups/printers.conf" /etc/cups/printers.conf
+      sudo install -d /etc/cups/ppd
+      for p in "$R"/etc/cups/ppd/*.ppd; do [ -e "$p" ] && sudo install -m640 -o root -g lp "$p" /etc/cups/ppd/; done
+      sudo systemctl start cups && echo "  restored printers"
+    fi
+    sudo rm -rf "$R"
+  else
+    say "3/9 No --backup given: skipping restore (new SSH host key + new Tailscale node!)"
+  fi
+
+  # ---- 4. system config
+  say "4/9 System config (sshd, groups, interface names, NetworkManager, updates)"
+  printf 'AcceptEnv SSH_CHAIN\nX11Forwarding yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
+    | sudo tee /etc/ssh/sshd_config.d/10-fleet.conf >/dev/null
+  if [ -s "$HOME/.ssh/authorized_keys" ]; then sudo sshd -t && sudo systemctl reload ssh
+  else warn "no ~/.ssh/authorized_keys: key-only sshd would lock you out, NOT reloading sshd"; fi
+  sudo usermod -aG lpadmin,scanner,video,input,adm,systemd-journal matt
+  # eth0/wlan0 like MX: wifi-watchdog and fleet habits assume wlan0
+  if ! grep -q 'net.ifnames=0' /etc/default/grub; then
+    sudo sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"/GRUB_CMDLINE_LINUX="\1 net.ifnames=0"/' /etc/default/grub
+    sudo update-grub
+  fi
+  # The installer hands the wired port to ifupdown; give everything but lo to NetworkManager (at reboot)
+  printf 'source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n' | sudo tee /etc/network/interfaces >/dev/null
+  printf 'Unattended-Upgrade::Origins-Pattern {\n    "origin=Debian,codename=${distro_codename}-updates";\n    "origin=Tailscale,codename=trixie";\n};\nUnattended-Upgrade::Automatic-Reboot "false";\nUnattended-Upgrade::Remove-Unused-Dependencies "true";\n' \
+    | sudo tee /etc/apt/apt.conf.d/52fleet-unattended >/dev/null
+  printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
+    | sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null
+
+  # ---- 5. Tailscale
+  say "5/9 Tailscale"
+  sudo systemctl enable --now tailscaled
+  sleep 5
+  if tailscale ip -4 >/dev/null 2>&1; then echo "  tailnet IP: $(tailscale ip -4)"
+  else warn "Tailscale not logged in: run 'sudo tailscale up --operator=matt', then disable key expiry in the admin console"; fi
+
+  # ---- 6. Moonlight
+  say "6/9 Moonlight (Flatpak)"
+  sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  sudo flatpak install -y --noninteractive flathub com.moonlight_stream.Moonlight
+  sudo flatpak override com.moonlight_stream.Moonlight --env=PULSE_LATENCY_MSEC=40
+  if [ "$cpu" != AuthenticAMD ]; then   # Bay Trail: runtime only ships iHD, use the host's i965
+    sudo flatpak override com.moonlight_stream.Moonlight \
+      --env=LIBVA_DRIVERS_PATH=/run/host/usr/lib/x86_64-linux-gnu/dri --env=LIBVA_DRIVER_NAME=i965
+  fi
+
+  # ---- 7. user environment
+  say "7/9 User environment (dotfiles, oh-my-zsh, kitty, rofimoji)"
+  grep -q github.com "$HOME/.ssh/known_hosts" 2>/dev/null || ssh-keyscan github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null
+  [ -d "$HOME/dotfiles" ] || git clone -q git@github.com:tropicflite/dotfiles.git "$HOME/dotfiles" \
+    || die "dotfiles clone failed (is ~/.ssh/id_ed25519 restored and on GitHub?)"
+  if [ ! -d "$HOME/.oh-my-zsh" ]; then
+    RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(wget -qO- https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" >/dev/null
+  fi
+  local zp="$HOME/.oh-my-zsh/custom/plugins"
+  [ -d "$zp/zsh-autosuggestions" ] || git clone -q https://github.com/zsh-users/zsh-autosuggestions "$zp/zsh-autosuggestions"
+  [ -d "$zp/zsh-syntax-highlighting" ] || git clone -q https://github.com/zsh-users/zsh-syntax-highlighting "$zp/zsh-syntax-highlighting"
+  [ -L "$HOME/.zshrc" ] || rm -f "$HOME/.zshrc"          # oh-my-zsh's template; dotfiles-setup links ours
+  zsh "$HOME/dotfiles/scripts/fleet/dotfiles-setup" | grep -v '^linked' || true
+  zsh "$HOME/dotfiles/scripts/fleet/scripts-link" | tail -2 || true
+  (cd "$HOME/dotfiles/packages" && ./packages-pull | grep -E 'Installing:|Removing:|rror' ) || true
+  [ "$(getent passwd matt | cut -d: -f7)" = /usr/bin/zsh ] || sudo chsh -s /usr/bin/zsh matt
+  # i3 expects kitty in ~/.local/kitty.app (official build, same as before)
+  if [ ! -x "$HOME/.local/kitty.app/bin/kitty" ]; then
+    wget -qO- https://sw.kovidgoyal.net/kitty/installer.sh | sh /dev/stdin launch=n >/dev/null 2>&1
+    mkdir -p "$HOME/.local/share/applications"
+    cp "$HOME"/.local/kitty.app/share/applications/kitty*.desktop "$HOME/.local/share/applications/" 2>/dev/null
+  fi
+  "$HOME/.local/kitty.app/bin/kitty" --version || warn "kitty install failed"
+  if ! pipx list 2>/dev/null | grep -q rofimoji; then
+    rm -f "$HOME/.local/bin/rofimoji"     # stale pip --user launcher from the backup
+    pipx install rofimoji >/dev/null 2>&1 || warn "rofimoji install failed"
+  fi
+
+  # ---- 8. firewall (last: needs Tailscale up, since LAN SSH gets blocked)
+  say "8/9 Firewall"
+  if sudo ufw status | grep -q 'Status: active'; then echo "  ufw already active"
+  elif tailscale ip -4 >/dev/null 2>&1; then
+    sudo systemd-run --on-active=300 --unit=ufw-safety /usr/sbin/ufw disable >/dev/null 2>&1
+    sudo ufw default deny incoming >/dev/null; sudo ufw default allow outgoing >/dev/null
+    sudo ufw --force enable
+    warn "ufw is ON: LAN SSH is now blocked. Reconnect over Tailscale ('ssh $machine') and run"
+    warn "  sudo systemctl stop ufw-safety.timer    within 5 minutes, or ufw switches itself off."
+  else
+    warn "Tailscale is down: NOT enabling ufw (it would block the only way in). Re-run once Tailscale is up."
+  fi
+
+  # ---- 9. checks
+  say "9/9 Checks"
+  echo "  host key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')"
+  echo "  tailnet:  $(tailscale ip -4 2>/dev/null || echo 'not up')"
+  echo "  printers: $(lpstat -v 2>/dev/null | wc -l)"
+  python3 -c 'import PIL' 2>/dev/null && echo "  scan deps: ok" || warn "python3-pil missing (scan will fail)"
+  echo
+  say "Done. Next: sudo reboot → LightDM login → i3. Then check kitty, brightness, volume, lid."
+}
+
+case "${1:-}" in
+  backup)  shift; cmd_backup "$@" ;;
+  install) shift; cmd_install "$@" ;;
+  -h|--help|"") usage 0 ;;
+  *) usage 1 ;;
+esac

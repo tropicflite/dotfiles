@@ -20,6 +20,8 @@ dotclean                # delete packed-refs + origin/master ref so git refetche
 ~/dotfiles/scripts/fleet/scripts-link     # symlinks scripts/ into ~/bin (run after adding new scripts)
 ```
 
+**MX → plain Debian 13 rebuild (laptop done 2026-12-11; mini next):** `scripts/fleet/debian-bootstrap` — `backup` on the old machine, then `install --backup DIR` on the fresh Debian (standalone: scp it over, since dotfiles isn't cloned yet). Restores SSH host keys + Tailscale state so the fleet doesn't notice. Full procedure in the script header.
+
 ### Package management (APT)
 ```bash
 cd ~/dotfiles/packages
