@@ -150,6 +150,20 @@ if [ -n "$IGNORE_WIFI" ]; then
   fi
 fi
 
+# T3U (rtw88_8822bu) firmware hang under load ("failed to get tx report from firmware" → Wi-Fi dead until
+# reboot), seen on laptop + mini 12-03/12-04. Same fix as theirs: Wi-Fi power save off + deep LPS off.
+# Auto-applied whenever the rtw88 driver is loaded. (No TLP on Mint, so no tlp.d file.)
+if [ -d /sys/module/rtw88_core ]; then
+  printf '# T3U (rtw_8822bu) firmware hang under load, even with power save off. Disable deep LPS. (mom-setup)\noptions rtw88_core disable_lps_deep=y\n' \
+    | write_if_different /etc/modprobe.d/rtw88-lps.conf 644 root:root || true
+  # "zz-": must be read after Mint's default-wifi-powersave-on.conf (last file wins)
+  if printf '# Wi-Fi power save off: rtw_8822bu firmware hangs leaving LPS. (mom-setup)\n[connection]\nwifi.powersave = 2\n' \
+       | write_if_different /etc/NetworkManager/conf.d/zz-wifi-powersave-off.conf 644 root:root; then
+    systemctl reload NetworkManager
+  fi
+  [ "$(cat /sys/module/rtw88_core/parameters/disable_lps_deep)" = Y ] || note "rtw88 disable_lps_deep needs a reboot"
+fi
+
 # ---- 6. apt repos + packages ---------------------------------------------------
 step "apt repos"
 install -d -m 755 /usr/share/keyrings
