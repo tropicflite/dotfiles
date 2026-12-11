@@ -36,6 +36,29 @@ fi
 echo "PENDING:$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l)"
 '
 
+# Linux Mint (mom-aio / mom-pc): mintupdate-automation, not unattended-upgrades.
+# Its log is /var/log/mintupdate.log (world-readable): each run starts with
+# "-- Automatic Upgrade starting Fri 11 Dec 2026 00:24:49 EST:" and apt's
+# "N upgraded, ..." summary; failures show as apt "E: " lines. Only an E: in
+# today's LATEST run is reported as ERROR (a boot-time dpkg-lock clash that a
+# later run fixed is not a problem). Any other "-- Automatic ..." header (e.g.
+# the separate "Automatic Removal" autoremove job, which can clash with the
+# upgrade over the dpkg lock and just retries next day) ends the upgrade run.
+MINT_REMOTE_SCRIPT='
+T=$(LC_ALL=C date "+%a %d %b %Y")
+awk -v t="-- Automatic Upgrade starting $T" "
+  index(\$0, \"-- Automatic \") == 1 { inrun = (index(\$0, t) == 1); if (inrun) { runs++; err = \"\" } next }
+  inrun && /^E: / { err = err \$0 \"\\n\" }
+  inrun && / upgraded, .* newly installed/ { n += \$1 }
+  END {
+    if (!runs) { print \"No automatic upgrade run today yet (normal if it was just switched on).\"; exit }
+    printf \"mintupdate-automation ran %d time(s) today, %d package(s) upgraded\\n\", runs, n
+    if (err != \"\") printf \"ERROR in the latest run:\\n%s\", err
+  }" /var/log/mintupdate.log 2>/dev/null
+[ -f /var/run/reboot-required ] && echo "REBOOT_REQUIRED"
+echo "PENDING:$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l)"
+'
+
 TERMUX_REMOTE_SCRIPT='
 TODAY=$(date +%Y-%m-%d)
 grep "^$TODAY" ~/.termux-upgrade.log 2>/dev/null | tail -5
@@ -78,6 +101,15 @@ done
 # --- desktop (WSL2 — may be off if Windows host is asleep/shut down) ---
 desktop_body=$(ssh "${SSH_OPTS[@]}" desktop "wsl bash -s" <<<"$APT_REMOTE_SCRIPT" 2>/dev/null)
 OUT+="$(fmt_section "DESKTOP" "$desktop_body")"$'\n'
+
+# --- mom-aio / mom-pc (Linux Mint, watch-only; Matt 2026-12-04) ---
+# Usually off / at her place: UNREACHABLE and "no run today yet" never alert
+# (neither matches the PROBLEM patterns below); only an ERROR in the latest
+# mintupdate run does. Pending counts include Ubuntu phased updates (normal).
+for host in mom-aio mom-pc; do
+    body=$(ssh "${SSH_OPTS[@]}" "$host" bash -s <<<"$MINT_REMOTE_SCRIPT" 2>/dev/null)
+    OUT+="$(fmt_section "${host^^}" "$body")"$'\n'
+done
 
 # --- phone / quest / burner (Termux, port 8022, separate log format) ---
 # phone = Pixel 10 Pro Fold since 2026-11-20; burner = the old Pixel 6,
