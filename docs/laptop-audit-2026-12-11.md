@@ -16,9 +16,9 @@ and `$HOME` vs dotfiles symlinks.
 |---|---|---|
 | SSH key | `~/.ssh/id_ed25519{,.pub}` | Or generate a new key on Debian and re-authorize it on the fleet + GitHub. |
 | ADB key | `~/.android/adbkey{,.pub}` | Phone has authorized it. Otherwise re-authorize from the phone. |
-| Firefox profile | `~/.config/mozilla/firefox/g5l93rew.default-release` (272 MB) | Browser passwords already moved to Bitwarden (12-04). Bookmarks/extensions/history live here. |
+| ~~Firefox profile~~ | `~/.config/mozilla/firefox/` | Matt 12-11: **start fresh** on Debian, don't back up. |
 | Shell history | `~/.zsh_history` (137 KB) | |
-| **Unknown small file** | `~/mytemp/key.txt` (100 bytes, 2026-03-21) | **Matt to identify.** Not read during the audit. Possibly a secret: handle accordingly. |
+| ~~Unknown small file~~ | `~/mytemp/key.txt` | Matt 12-11: no longer needed, don't back up. |
 | Screenshots | `~/Pictures/Screenshots/` (13 files, May 2026) | Probably disposable. |
 | Wi-Fi profiles | `/etc/NetworkManager/system-connections/*.nmconnection` (7: NachoWiFi, ARRIS-6FED, B7895C, Hilton Honors, redpanda, The Crew, Tim Hortons WiFi) | Contain PSKs. Copy root-only, or re-enter. Only NachoWiFi really matters. |
 | Solaar config | `~/.config/solaar/` | Logitech receiver pairing/settings. Trivial to redo. |
@@ -29,8 +29,8 @@ Chromium profile (`~/.config/chromium`, 162 MB) was last used 2026-05-17. Probab
 
 | Item | Finding | Fix |
 |---|---|---|
-| **i3 main config** | `~/.config/i3/config` on the laptop is a **real file** (7.6 KB, 2026-05-28). Mini symlinks the shared `dotfiles/.config/i3/config`. The laptop copy is stale: it lacks the `i3status-smooth` status_command (the only diff). | Replace with the dotfiles symlink (as on mini). |
-| **`.gitconfig`** | Real file on laptop **and** mini, not in dotfiles. They differ only in `user.name` ("tropicflite" vs "Matt"). Both use delta. | Add a shared copy to dotfiles. Pick one name. |
+| **i3 main config** ✅ FIXED 12-11 (now a dotfiles symlink; old copy kept as `config.pre-dotfiles-20261211`) | `~/.config/i3/config` on the laptop was a **real file** (7.6 KB, 2026-05-28). Mini symlinks the shared `dotfiles/.config/i3/config`. The laptop copy is stale: it lacks the `i3status-smooth` status_command (the only diff). | Replace with the dotfiles symlink (as on mini). |
+| **`.gitconfig`** ✅ FIXED 12-11 (`dotfiles/git/gitconfig`, user.name **Matt**, symlinked on laptop + mini) | Real file on laptop **and** mini, not in dotfiles. They differ only in `user.name` ("tropicflite" vs "Matt"). Both use delta. | Add a shared copy to dotfiles. Pick one name. |
 
 Everything else checked in `$HOME` is already a dotfiles symlink: `.zshrc`, `.zshrc.local.laptop`,
 `.zshenv`, `.tmux.conf`, `.Xmodmap`, `.ssh/config`, `.config/{nvim,kitty,picom,i3status}`,
@@ -47,7 +47,7 @@ SysVinit → systemd equivalents are noted where it matters.
 | **Backlight** | `/etc/udev/rules.d/90-backlight.rules` (video group may write `amdgpu_bl0/brightness`) | Probably unnecessary: brightnessctl uses logind on systemd. Test first, keep if needed. |
 | **AC logger** | `/etc/udev/rules.d/99-ac-log.rules` + root cron `* * * * * ~/bin/ac-log cron` (dotfiles `scripts/laptop/`) | Port unchanged (cron + udev exist on Debian), or turn the cron into a timer. |
 | **Moonlight UDP** | `/etc/sysctl.d/60-udp-streaming.conf` (rmem/wmem 8 MB, backlog 5000) | Port unchanged. |
-| **Wi-Fi watchdog** | root cron `*/2 * * * * ~/bin/wifi-watchdog.sh` (wlan0-specific ladder, uses `service`) | Re-evaluate: laptop is now wired at home + A7500 when travelling. Probably drop, or rewrite for systemd if kept. |
+| **Wi-Fi watchdog** | root cron `*/2 * * * * ~/bin/wifi-watchdog.sh` (wlan0-specific ladder, uses `service`) | **KEEP** (decided 12-11): the A7500 will be `wlan0` on the laptop when travelling, and while wired it's a no-op (gateway reachable). On Debian: `service` still works (systemd compat) and cron exists, so port as-is; optionally convert to a systemd timer later. |
 | **Broadcom** | `/etc/modprobe.d/blacklist-broadcom-wl.conf` (blacklist wl); `broadcom-sta-dkms` installed | Keep the blacklist. **Don't install** broadcom-sta-dkms. |
 | **Keyboard** | `XKBOPTIONS="grp:rctrl_rshift_toggle,terminate:ctrl_alt_bksp,grp_led:scroll"`, pc105 us | `/etc/default/keyboard` |
 | **Locale / TZ** | `LANG=en_CA.UTF-8`, `America/Toronto` | Installer |
@@ -100,9 +100,9 @@ Firefox comes from MX's repo (`/opt/firefox`, v162). On Debian use Mozilla's own
 - `/etc/cron.daily/reboot-check-notify`: MX/Debian reboot nudge. The fleet update digest already reports
   reboot-required.
 
-## 6. Open questions for Matt
+## 6. Decisions (Matt, 2026-12-11)
 
-1. What is `~/mytemp/key.txt`?
-2. Keep the Firefox profile, or start fresh with Firefox Sync / Bitwarden?
-3. `.gitconfig` name: "tropicflite" or "Matt"?
-4. Keep the Wi-Fi watchdog at all, now that the laptop is wired at home?
+1. `~/mytemp/key.txt`: no longer needed.
+2. Firefox: start fresh.
+3. `.gitconfig`: keep what commits already use, **Matt** (server + mini). Laptop switched from "tropicflite". The desktop (WSL) still says "tropicflite".
+4. Wi-Fi watchdog: keep (Claude's call, see §3).
