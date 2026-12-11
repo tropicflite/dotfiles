@@ -1,0 +1,3 @@
+# Installed as a copy at /etc/udev/rules.d/99-ac-log.rules on laptop (source: dotfiles scripts/laptop/).
+# Logs every AC adapter / battery change event to syslog via ac-log (DC-jack dropout hunt, 2026-12).
+SUBSYSTEM=="power_supply", ACTION=="change", RUN+="/home/matt/bin/ac-log udev"

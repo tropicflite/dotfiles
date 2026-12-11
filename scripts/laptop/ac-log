@@ -1,0 +1,32 @@
+#!/bin/bash
+# ac-log — log laptop AC/battery state to syslog (tag "aclog" → /var/log/user.log).
+# Purpose: catch a suspected flaky DC jack on the HP (AC dropouts while "plugged in").
+#   udev mode  (99-ac-log.rules, every power_supply change event): always log, instantly.
+#   cron mode  (root crontab, every minute): log when AC state flips, plus a 5-min
+#              heartbeat so the time of death and drain rate are visible after a shutdown.
+# Read back:  grep aclog /var/log/user.log | tail -50
+mode=${1:-cron}
+ps=/sys/class/power_supply
+state=/run/aclog.state
+
+ac=$(cat $ps/ACAD/online 2>/dev/null || echo "?")
+st=$(cat $ps/BAT1/status 2>/dev/null || echo "?")
+cap=$(cat $ps/BAT1/capacity 2>/dev/null || echo "?")
+cur=$(cat $ps/BAT1/current_now 2>/dev/null || echo 0)
+volt=$(cat $ps/BAT1/voltage_now 2>/dev/null || echo 0)
+watts=$(awk -v c="$cur" -v v="$volt" 'BEGIN{printf "%.1f", c*v/1e12}')
+msg="ac=$ac bat=$st cap=${cap}% power=${watts}W src=$mode"
+
+if [ "$mode" = udev ]; then
+  logger -t aclog "$msg"
+  exit 0
+fi
+
+prev=$(cat "$state" 2>/dev/null)
+min=$(date +%-M)
+if [ "$ac" != "$prev" ]; then
+  logger -t aclog "$msg CHANGE(prev ac=${prev:-none})"
+elif [ $((min % 5)) -eq 0 ]; then
+  logger -t aclog "$msg"
+fi
+echo "$ac" > "$state"
