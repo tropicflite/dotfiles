@@ -65,6 +65,12 @@ fi
 if [[ "$MACHINE" == "laptop" || "$MACHINE" == "mini" ]]; then
   lns "$DOTFILES/.Xmodmap" "$HOME/.Xmodmap"
   lns "$DOTFILES/.config/i3status/config.$MACHINE" "$HOME/.config/i3status/config"
+  # 2026-12-11: these were hand-linked once and never re-asserted, so laptop's i3 config silently
+  # became a stale real file (2026-05-28 → 12-11). Re-running dotfiles-setup now repairs that.
+  lns "$DOTFILES/.config/i3/config" "$HOME/.config/i3/config"
+  lns "$DOTFILES/i3/config.local.$MACHINE" "$HOME/.config/i3/config.local"
+  lns "$DOTFILES/.config/picom/picom.conf" "$HOME/.config/picom/picom.conf"
+  lns "$DOTFILES/git/gitconfig" "$HOME/.gitconfig"
 fi
 
 # server only
