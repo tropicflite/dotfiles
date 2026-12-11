@@ -1,5 +1,7 @@
 # Laptop audit: state not held in dotfiles (2026-12-11)
 
+**Outcome (2026-12-11): laptop wiped and reinstalled with plain Debian 13 + systemd; this audit drove the restore.**
+
 Read-only audit of **laptop** (HP ENVY m6, MX Linux 25.1 on Debian 13 trixie, SysVinit, kernel 6.12.118,
 installed ≈ 2026-03-22) ahead of the MX → plain Debian 13 (systemd) conversion. Step 2 of the fleet → Debian
 plan. Nothing was changed on the laptop. Secrets are listed by **name only**.

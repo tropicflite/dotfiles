@@ -15,9 +15,9 @@ alias po='env -u TERMINFO sudo /sbin/poweroff'
 alias tpoff='xinput disable "SYNA7501:00 06CB:1359" && xinput disable "SynPS/2 Synaptics TouchPad" && echo "Touchpad disabled"'
 alias tpon='xinput enable "SYNA7501:00 06CB:1359" && xinput enable "SynPS/2 Synaptics TouchPad" && echo "Touchpad enabled"'
 
-# Tailscale (SysVinit)
-alias tson='sudo service tailscaled start && sudo tailscale up'
-alias tsoff='sudo tailscale down && sudo service tailscaled stop'
+# Tailscale (systemd since the 2026-12-11 Debian 13 reinstall)
+alias tson='sudo systemctl start tailscaled && sudo tailscale up'
+alias tsoff='sudo tailscale down && sudo systemctl stop tailscaled'
 
 # Exit node: route all traffic through server (ProtonVPN). matt is the Tailscale
 # operator here, so no sudo. On hotel Wi-Fi, clear the captive portal first.
@@ -31,7 +31,7 @@ enstatus() {
 }
 
 # ProtonVPN: works over SSH by borrowing the session bus from i3 when
-# DBUS_SESSION_BUS_ADDRESS isn't set (SysVinit doesn't inherit it into SSH)
+# DBUS_SESSION_BUS_ADDRESS isn't set (SSH sessions don't inherit it)
 protonvpn() {
   if [[ -z "$DBUS_SESSION_BUS_ADDRESS" ]]; then
     local i3_pid=$(pgrep -u matt i3 | head -1)
