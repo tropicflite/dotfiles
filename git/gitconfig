@@ -1,0 +1,15 @@
+# Shared git config for laptop + mini (symlinked as ~/.gitconfig). Server keeps its own
+# (server-configs/gitconfig: adds SSH commit signing). user.name "Matt" = what all commits use.
+[user]
+	email = 147831+tropicflite@users.noreply.github.com
+	name = Matt
+
+[core]
+    pager = delta
+
+[delta]
+    navigate = true
+    dark = true
+
+[interactive]
+    diffFilter = delta --color-only
