@@ -95,7 +95,7 @@ Then create a matching systemd unit in `/etc/systemd/system/` following the patt
 | Hostname | OS | Username | Notes |
 |----------|----|----------|-------|
 | laptop | Debian 13 trixie (systemd) | matt | Reinstalled from MX 2026-12-11; stays Matt's |
-| mini | MX Linux 25.1 | matt | **Reference machine**; No AVX, SysVinit, Bay Trail |
+| mini | Debian 13 trixie (systemd) | matt | **Reference machine**; No AVX, Bay Trail. Reinstalled from MX 2026-12-12 |
 | desktop | Ubuntu 24.04 (WSL2) | simin* | Windows host handles Tailscale |
 | server | Debian 13 trixie | matt | Excluded from package sync |
 | phone | GrapheneOS (Termux) | — | Port 8022; prompt override, pkg aliases, batt script |

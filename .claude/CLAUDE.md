@@ -25,7 +25,7 @@
 | Hostname | OS | Notes |
 |----------|----|-------|
 | laptop | Debian 13 trixie | Matt's; **plain Debian + systemd since 2026-12-11** (MX wiped); wired at home, Netgear A7500 USB Wi-Fi when travelling (`wl` blacklisted); `net.ifnames=0` (eth0/wlan0); i3 + Kitty; ufw: SSH via Tailscale only |
-| mini | MX Linux 25.1 | **Reference machine** (from 2026-11-30); No AVX, SysVinit, Bay Trail; i3 + Kitty |
+| mini | Debian 13 trixie | **Reference machine** (from 2026-11-30); **plain Debian + systemd since 2026-12-12** (MX wiped); No AVX, Bay Trail; Wi-Fi = Netgear A7500 on USB2 extension (`wlan1`; built-in ath9k `wlan0` ignored by NM); Tailscale accept-routes OFF (LAN direct); i3 + Kitty; ufw: SSH via Tailscale only |
 | desktop | Ubuntu 24.04 (WSL2) | Port 22; Windows host handles Tailscale |
 | server | Debian 13 trixie | Port 28901; Docker host |
 | phone | GrapheneOS (Termux) | Port 8022 |
