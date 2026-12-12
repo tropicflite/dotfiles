@@ -161,8 +161,12 @@ cmd_install() {
     sudo cp -a "$R"/etc/ssh/ssh_host_* /etc/ssh/ && echo "  restored SSH host keys"
     # Tailscale identity → same node, same 100.x IP, no re-login
     if [ -f "$R/var/lib/tailscale/tailscaled.state" ]; then
+      # Step 2 installed + started tailscaled with a blank state; a running daemon overwrites
+      # a state file copied under it (hit on mini 12-12), so stop it first and restart after.
+      sudo systemctl stop tailscaled 2>/dev/null || true
       sudo install -d -m700 /var/lib/tailscale
       sudo install -m600 "$R/var/lib/tailscale/tailscaled.state" /var/lib/tailscale/ && echo "  restored Tailscale state"
+      sudo systemctl start tailscaled 2>/dev/null || true
     fi
     if [ -d "$R/etc/NetworkManager/system-connections" ]; then
       sudo install -d -m700 /etc/NetworkManager/system-connections
