@@ -15,13 +15,13 @@ alias po='env -u TERMINFO sudo /sbin/poweroff'
 alias tpoff='xinput disable "Synaptics s3203" && echo "Touchpad disabled"'
 alias tpon='xinput enable "Synaptics s3203" && echo "Touchpad enabled"'
 
-# Tailscale (SysVinit specific to mini)
-alias tson='sudo service tailscaled start && sudo tailscale up'
-alias tsoff='sudo tailscale down && sudo service tailscaled stop'
+# Tailscale (systemd since the 2026-12-12 Debian 13 reinstall)
+alias tson='sudo systemctl start tailscaled && sudo tailscale up'
+alias tsoff='sudo tailscale down && sudo systemctl stop tailscaled'
 
-# Bluetooth (SysVinit): persistent across reboots (rfkill + boot-time service)
-alias bton='sudo update-rc.d bluetooth enable >/dev/null 2>&1; sudo rfkill unblock bluetooth && sudo service bluetooth start && sleep 1 && bluetoothctl power on >/dev/null && echo "Bluetooth on"'
-alias btoff='bluetoothctl power off >/dev/null 2>&1; sudo rfkill block bluetooth; sudo service bluetooth stop; sudo update-rc.d bluetooth disable >/dev/null 2>&1; echo "Bluetooth off"'
+# Bluetooth (systemd): persistent across reboots (rfkill + enabled/disabled service)
+alias bton='sudo rfkill unblock bluetooth && sudo systemctl enable --now bluetooth >/dev/null 2>&1 && sleep 1 && bluetoothctl power on >/dev/null && echo "Bluetooth on"'
+alias btoff='bluetoothctl power off >/dev/null 2>&1; sudo rfkill block bluetooth; sudo systemctl disable --now bluetooth >/dev/null 2>&1; echo "Bluetooth off"'
 
 # Exit node: route all traffic through server (ProtonVPN). matt is the Tailscale
 # operator here, so no sudo. On hotel Wi-Fi, clear the captive portal first.
@@ -32,23 +32,6 @@ enstatus() {
         | if $e == null then "Exit node: off"
           else "Exit node: on via " + ([.Peer[] | select(.ID == $e.ID) | .HostName][0] // "unknown")
                + (if $e.Online then "" else " (OFFLINE: no internet until enoff)" end) end'
-}
-
-# ProtonVPN: works over SSH by borrowing the session bus from i3 when
-# DBUS_SESSION_BUS_ADDRESS isn't set (SysVinit doesn't inherit it into SSH)
-protonvpn() {
-  if [[ -z "$DBUS_SESSION_BUS_ADDRESS" ]]; then
-    local i3_pid=$(pgrep -u matt i3 | head -1)
-    local bus_addr
-    [[ -n "$i3_pid" ]] && bus_addr=$(tr '\0' '\n' < /proc/$i3_pid/environ 2>/dev/null | grep DBUS_SESSION_BUS_ADDRESS | cut -d= -f2-)
-    if [[ -n "$bus_addr" ]]; then
-      DBUS_SESSION_BUS_ADDRESS="$bus_addr" command protonvpn "$@"
-    else
-      dbus-run-session command protonvpn "$@"
-    fi
-  else
-    command protonvpn "$@"
-  fi
 }
 
 # Network status (combines ProtonVPN + Tailscale)

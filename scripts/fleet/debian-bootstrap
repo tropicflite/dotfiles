@@ -88,7 +88,7 @@ APT_BASE=(
   pipewire pipewire-pulse wireplumber pipewire-alsa pulseaudio-utils pavucontrol alsa-utils
   fonts-dejavu fonts-noto-color-emoji fonts-font-awesome adwaita-icon-theme gnome-themes-extra
   # power / lid / firewall / tailnet
-  brightnessctl acpid tlp ufw tailscale
+  brightnessctl acpid tlp ufw tailscale xinput
   # printing + scanning (scan needs python3-pil to build the PDF)
   cups cups-filters printer-driver-gutenprint ipp-usb sane-utils python3-pil
   # shell + tools (packages-pull adds the rest of the fleet list afterwards)
