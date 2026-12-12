@@ -51,12 +51,12 @@ Not needed: `~/fonts` (powerline/fonts git clone, re-clonable; installed fonts a
   (laptop still has a harmless copy)
 - MX-default services: samba/nmbd (default shares only), nfs-kernel-server (no exports),
   openvpn (empty), open-vm-tools / spice-vdagent / virtualbox-guest (VM guest tools), zram
-- `proton-vpn-cli` + `proton-vpn-daemon` hold — pending decision (laptop: not reinstalled)
+- `proton-vpn-cli` + `proton-vpn-daemon` hold — not reinstalled (Matt 12-12)
 - i386 multiarch (nothing found that needs it)
 - Neovim 0.11.6 AppImage: not found in `~` (trixie's 0.10.4 works with the config on laptop)
 
 ## 5. Open questions for Matt
 
-- ProtonVPN on mini? (laptop decision: no, use the server's exit node)
-- Tablet mode: use the touchscreen / on-screen keyboard (onboard) / auto-rotation?
-- Restore `atis_mcdu` + `mcdu_project.tar.gz` onto the new install, or just archive on the server?
+- ~~ProtonVPN on mini?~~ **No** (Matt 12-12): not reinstalled, server exit node; proton-vpn-cli in packages-ignore.mini
+- ~~Tablet mode?~~ **Skipped** (Matt 12-12): no onboard / auto-rotation
+- ~~Restore atis_mcdu?~~ **No** (Matt 12-12): stays archived in server `~/backups/mini-pre-debian-20261212/extras.tgz`
