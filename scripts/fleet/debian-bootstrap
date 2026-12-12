@@ -166,7 +166,14 @@ cmd_install() {
     if [ -d "$R/etc/NetworkManager/system-connections" ]; then
       sudo install -d -m700 /etc/NetworkManager/system-connections
       sudo cp -a "$R"/etc/NetworkManager/system-connections/. /etc/NetworkManager/system-connections/ && echo "  restored Wi-Fi profiles"
+      # Untie Wi-Fi profiles from interface names/MACs: the A7500 travels between laptop (wlan0)
+      # and mini (wlan1, built-in ath9k keeps wlan0), so any profile must work on any adapter.
+      sudo find /etc/NetworkManager/system-connections -name '*.nmconnection' -exec sh -c \
+        'for f; do grep -q "^type=wifi" "$f" && sed -i "/^interface-name=/d;/^mac-address=/d" "$f"; done; true' sh {} + \
+        && echo "  untied Wi-Fi profiles from interface names"
     fi
+    # mini: NetworkManager ignores the built-in Atheros (ath9k) so Wi-Fi always uses the USB A7500
+    restore_etc NetworkManager/conf.d/zz-ignore-internal-wifi.conf /etc/NetworkManager/conf.d/zz-ignore-internal-wifi.conf 644
     # Allowlist only: everything T3U/rtw88/dkms-related is deliberately NOT restored.
     restore_etc acpi/events/lid                       /etc/acpi/events/lid 644
     restore_etc acpi/actions/lid-handler.sh           /etc/acpi/actions/lid-handler.sh 755
@@ -206,6 +213,7 @@ cmd_install() {
   fi
   # The installer hands the wired port to ifupdown; give everything but lo to NetworkManager (at reboot)
   printf 'source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n' | sudo tee /etc/network/interfaces >/dev/null
+  # shellcheck disable=SC2016  # ${distro_codename} is for unattended-upgrades, not the shell
   printf 'Unattended-Upgrade::Origins-Pattern {\n    "origin=Debian,codename=${distro_codename}-updates";\n    "origin=Tailscale,codename=trixie";\n};\nUnattended-Upgrade::Automatic-Reboot "false";\nUnattended-Upgrade::Remove-Unused-Dependencies "true";\n' \
     | sudo tee /etc/apt/apt.conf.d/52fleet-unattended >/dev/null
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
@@ -274,7 +282,7 @@ cmd_install() {
   echo "  host key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')"
   echo "  tailnet:  $(tailscale ip -4 2>/dev/null || echo 'not up')"
   echo "  printers: $(lpstat -v 2>/dev/null | wc -l)"
-  python3 -c 'import PIL' 2>/dev/null && echo "  scan deps: ok" || warn "python3-pil missing (scan will fail)"
+  if python3 -c 'import PIL' 2>/dev/null; then echo "  scan deps: ok"; else warn "python3-pil missing (scan will fail)"; fi
   echo
   say "Done. Next: sudo reboot → LightDM login → i3. Then check kitty, brightness, volume, lid."
 }
