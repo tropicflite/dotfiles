@@ -127,7 +127,7 @@ cmd_install() {
 
   # ---- 1. repositories
   say "1/9 Repositories (contrib/non-free, Tailscale, Mozilla)"
-  grep -q contrib /etc/apt/sources.list || \
+  grep -Eq '^deb .* contrib' /etc/apt/sources.list || \
     sudo sed -i 's/main non-free-firmware/main contrib non-free non-free-firmware/' /etc/apt/sources.list
   if [ ! -f /etc/apt/sources.list.d/tailscale.list ]; then
     sudo wget -qO /usr/share/keyrings/tailscale-archive-keyring.gpg https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
