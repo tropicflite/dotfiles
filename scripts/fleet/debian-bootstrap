@@ -47,7 +47,8 @@ cmd_backup() {
   # Home: keys, history, screenshots, fonts, small app configs. Symlinks into dotfiles
   # are archived as links and recreated by dotfiles-setup anyway.
   local home_items=(.ssh .android .gnupg .zsh_history Pictures .config/solaar
-                    .local/share/fonts .xsessionrc)
+                    .local/share/fonts .xsessionrc .inputrc
+                    .var/app/com.moonlight_stream.Moonlight)  # Moonlight: keeps desktop pairing
   local present=()
   for i in "${home_items[@]}"; do [ -e "$HOME/$i" ] && present+=("$i"); done
   tar czf "$out/home.tgz" -C "$HOME" "${present[@]}"
@@ -182,7 +183,7 @@ cmd_install() {
     restore_etc udev/rules.d/99-ac-log.rules          /etc/udev/rules.d/99-ac-log.rules 644
     restore_etc sysctl.d/60-udp-streaming.conf        /etc/sysctl.d/60-udp-streaming.conf 644
     restore_etc modprobe.d/blacklist-broadcom-wl.conf /etc/modprobe.d/blacklist-broadcom-wl.conf 644
-    restore_etc modprobe.d/kvm.conf                   /etc/modprobe.d/kvm.conf 644
+    restore_etc X11/xorg.conf.d/30-touchpad-libinput.conf /etc/X11/xorg.conf.d/30-touchpad-libinput.conf 644  # tap-to-click
     restore_etc default/keyboard                      /etc/default/keyboard 644
     if [ -f "$R/var/spool/cron/crontabs/root" ]; then
       sudo install -m600 "$R/var/spool/cron/crontabs/root" /var/spool/cron/crontabs/root && echo "  restored root crontab"
